@@ -10,6 +10,7 @@ struct WorkspaceView: View {
     @Binding var showPresentation: Bool
     @Binding var showCreateNotebook: Bool
 
+    @State private var showPaperPopover: Bool = false
     @State private var showPDFImporter: Bool = false
     @State private var appendPDFToCurrent: Bool = false
     @State private var showImageFileImporter: Bool = false
@@ -70,66 +71,16 @@ struct WorkspaceView: View {
                             .help("Add Page")
                         }
 
-                        // Goodnotes-style Paper Background (Color x Pattern + Size)
-                        Menu {
-                            Section("Paper Color") {
-                                ForEach(PaperColor.allCases) { col in
-                                    Button {
-                                        store.updateCurrentPagePaperColor(col)
-                                    } label: {
-                                        Label(
-                                            col.title,
-                                            systemImage: page.paperColor == col ? "checkmark.circle.fill" : "circle"
-                                        )
-                                    }
-                                }
-                            }
-                            Section("Paper Pattern") {
-                                ForEach(PaperPattern.allCases) { pat in
-                                    Button {
-                                        store.updateCurrentPagePaperPattern(pat)
-                                    } label: {
-                                        Label(
-                                            pat.title,
-                                            systemImage: page.paperPattern == pat ? "checkmark" : pat.systemImage
-                                        )
-                                    }
-                                }
-                            }
-                            Section("Canvas Size") {
-                                ForEach(CanvasSizePreset.allCases) { preset in
-                                    Button {
-                                        store.updateCurrentPageSize(preset)
-                                    } label: {
-                                        Text(preset.title)
-                                    }
-                                }
-                            }
-                            Divider()
-                            Button {
-                                controller.zoomToFit()
-                            } label: {
-                                Label("Fit Page to Screen", systemImage: "arrow.up.left.and.arrow.down.right")
-                            }
-                            if !page.placedImages.isEmpty {
-                                Button {
-                                    store.activeTool = (store.activeTool == .moveImages) ? .pen : .moveImages
-                                } label: {
-                                    Label(
-                                        store.activeTool == .moveImages ? "Done Arranging Images" : "Move / Resize Images",
-                                        systemImage: "photo.on.rectangle.angled"
-                                    )
-                                }
-                            }
-                            Button(role: .destructive) {
-                                showClearPageAlert = true
-                            } label: {
-                                Label("Clear Ink on Page", systemImage: "trash")
-                            }
+                        // Paper Background Popover (Color x Pattern x Spacing + Canvas Size)
+                        Button {
+                            showPaperPopover.toggle()
                         } label: {
                             Image(systemName: "square.grid.2x2")
                         }
-                        .help("Paper Background (White / Yellowish / Dark × Empty / Lined / Dotted / Grid)")
+                        .help("Paper Background, Spacing & Canvas Size")
+                        .popover(isPresented: $showPaperPopover) {
+                            paperBackgroundPopover(page: page)
+                        }
 
                         // Import PDF / Image from Files / Backup
                         Menu {
@@ -278,6 +229,143 @@ struct WorkspaceView: View {
         }
     }
 
+    // MARK: - Paper Background & Spacing Popover
+
+    private func paperBackgroundPopover(page: PageItem) -> some View {
+        let spacingBinding = Binding<Double>(
+            get: { Double(page.patternSpacing) },
+            set: { store.updateCurrentPagePatternSpacing(CGFloat($0)) }
+        )
+
+        return VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Paper Color")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Picker("Paper Color", selection: Binding(
+                    get: { page.paperColor },
+                    set: { store.updateCurrentPagePaperColor($0) }
+                )) {
+                    ForEach(PaperColor.allCases) { col in
+                        Text(col.title).tag(col)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Paper Pattern")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Picker("Paper Pattern", selection: Binding(
+                    get: { page.paperPattern },
+                    set: { store.updateCurrentPagePaperPattern($0) }
+                )) {
+                    ForEach(PaperPattern.allCases) { pat in
+                        Text(pat.title).tag(pat)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            if page.paperPattern != .blank {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text(spacingLabel(for: page.paperPattern))
+                            .font(.caption.weight(.semibold))
+                            .foregroundColor(.secondary)
+                        Spacer()
+                        Text("\(Int(page.patternSpacing)) pt")
+                            .font(.caption.monospacedDigit())
+                    }
+                    Slider(value: spacingBinding, in: 18...80, step: 2)
+
+                    HStack(spacing: 8) {
+                        spacingPresetButton("Narrow", value: 24, current: page.patternSpacing)
+                        spacingPresetButton("Medium", value: 38, current: page.patternSpacing)
+                        spacingPresetButton("Wide", value: 56, current: page.patternSpacing)
+                    }
+                }
+            }
+
+            Divider()
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Canvas Size")
+                    .font(.caption.weight(.semibold))
+                    .foregroundColor(.secondary)
+                Picker("Canvas Size", selection: Binding(
+                    get: { page.canvasPreset },
+                    set: { store.updateCurrentPageSize($0) }
+                )) {
+                    ForEach(CanvasSizePreset.allCases) { preset in
+                        Text(preset.title).tag(preset)
+                    }
+                }
+                .pickerStyle(.segmented)
+            }
+
+            Divider()
+
+            HStack(spacing: 10) {
+                Button {
+                    controller.zoomToFit()
+                    showPaperPopover = false
+                } label: {
+                    Label("Fit Page", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+
+                if !page.placedImages.isEmpty {
+                    Button {
+                        store.activeTool = (store.activeTool == .moveImages) ? .pen : .moveImages
+                        showPaperPopover = false
+                    } label: {
+                        Label("Images", systemImage: "photo.on.rectangle.angled")
+                            .font(.caption.weight(.medium))
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                Spacer()
+
+                Button(role: .destructive) {
+                    showPaperPopover = false
+                    showClearPageAlert = true
+                } label: {
+                    Label("Clear Ink", systemImage: "trash")
+                        .font(.caption.weight(.medium))
+                }
+                .buttonStyle(.bordered)
+            }
+        }
+        .padding(16)
+        .frame(width: 320)
+    }
+
+    private func spacingLabel(for pattern: PaperPattern) -> String {
+        switch pattern {
+        case .lined: return "Line Height"
+        case .dotted: return "Dot Spacing"
+        case .grid: return "Grid Size"
+        case .blank: return "Spacing"
+        }
+    }
+
+    private func spacingPresetButton(_ title: String, value: CGFloat, current: CGFloat) -> some View {
+        let selected = abs(current - value) < 2
+        return Button(title) {
+            store.updateCurrentPagePatternSpacing(value)
+        }
+        .font(.caption2.weight(.semibold))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(selected ? Color.indigo.opacity(0.18) : Color.secondary.opacity(0.12), in: Capsule())
+        .foregroundColor(selected ? .indigo : .primary)
+        .buttonStyle(.plain)
+    }
+
     // MARK: - Canvas Stage
 
     private func canvasStage(notebook: NotebookItem, page: PageItem) -> some View {
@@ -297,18 +385,38 @@ struct WorkspaceView: View {
                 }
             }
 
+            // Draw-and-Hold subtle feedback indicator
+            if controller.holdShapeIndicatorVisible {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .foregroundColor(.indigo)
+                    Text("Shape locked — lift Pencil to snap")
+                        .font(.caption.weight(.semibold))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(.ultraThinMaterial, in: Capsule())
+                .shadow(radius: 6)
+                .padding(.bottom, 18)
+                .allowsHitTesting(false)
+            }
+
             if store.activeTool == .shape {
                 modeBanner(
                     icon: "square.on.circle",
-                    text: "Shape Mode — draw lines, circles, rectangles, or triangles",
+                    text: "Shape Mode — draw lines, circles, triangles, or rectangles",
                     doneTitle: "Pen"
                 )
             } else if store.activeTool == .textBox {
-                modeBanner(
-                    icon: "textbox",
-                    text: "Tap anywhere to add a text box • Drag to move • A-/A+ to resize",
-                    doneTitle: "Done"
-                )
+                if let activeTB = store.selectedTextBox {
+                    textFormattingBar(for: activeTB)
+                } else {
+                    modeBanner(
+                        icon: "textbox",
+                        text: "Tap anywhere on the page to add a text box (supports Bluetooth / Universal Control keyboard)",
+                        doneTitle: "Done"
+                    )
+                }
             } else if store.activeTool == .moveImages {
                 modeBanner(
                     icon: "hand.point.up.left.fill",
@@ -330,12 +438,138 @@ struct WorkspaceView: View {
         }
     }
 
+    // MARK: - Floating Text Formatting Bar (Font, Bold, Italic, Underline, Size, Color)
+
+    private func textFormattingBar(for box: TextBoxItem) -> some View {
+        HStack(spacing: 8) {
+            // Font Family Menu
+            Menu {
+                ForEach(TextFontFamily.allCases) { family in
+                    Button {
+                        var updated = box
+                        updated.fontFamily = family
+                        store.updateTextBox(updated)
+                    } label: {
+                        Label(family.title, systemImage: box.fontFamily == family ? "checkmark" : "textformat")
+                    }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(box.fontFamily.title)
+                        .font(.caption.weight(.semibold))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .bold))
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .background(Color.secondary.opacity(0.14), in: Capsule())
+            }
+            .buttonStyle(.plain)
+
+            Divider().frame(height: 18)
+
+            // Bold / Italic / Underline toggles
+            formatToggleButton(label: "B", active: box.isBold, bold: true, italic: false, underline: false) {
+                var updated = box; updated.isBold.toggle(); store.updateTextBox(updated)
+            }
+            formatToggleButton(label: "I", active: box.isItalic, bold: false, italic: true, underline: false) {
+                var updated = box; updated.isItalic.toggle(); store.updateTextBox(updated)
+            }
+            formatToggleButton(label: "U", active: box.isUnderlined, bold: false, italic: false, underline: true) {
+                var updated = box; updated.isUnderlined.toggle(); store.updateTextBox(updated)
+            }
+
+            Divider().frame(height: 18)
+
+            // Font Size A- / A+
+            Button("A-") {
+                var updated = box
+                updated.fontSize = max(12, updated.fontSize - 3)
+                store.updateTextBox(updated)
+            }
+            .font(.caption.weight(.bold))
+            .buttonStyle(.plain)
+
+            Text("\(Int(box.fontSize))")
+                .font(.caption2.monospacedDigit())
+                .foregroundColor(.secondary)
+
+            Button("A+") {
+                var updated = box
+                updated.fontSize = min(72, updated.fontSize + 3)
+                store.updateTextBox(updated)
+            }
+            .font(.caption.weight(.bold))
+            .buttonStyle(.plain)
+
+            Divider().frame(height: 18)
+
+            // Text Color Picker (12 palette colors)
+            Menu {
+                ForEach(Array(store.paletteColors.enumerated()), id: \.offset) { idx, swatch in
+                    Button {
+                        var updated = box
+                        updated.color = swatch
+                        store.updateTextBox(updated)
+                    } label: {
+                        Label("Color \(idx + 1)", systemImage: "circle.fill")
+                    }
+                }
+            } label: {
+                Circle()
+                    .fill(box.color.swiftUIColor)
+                    .frame(width: 20, height: 20)
+                    .overlay(Circle().stroke(Color.primary.opacity(0.35), lineWidth: 1))
+            }
+
+            Divider().frame(height: 18)
+
+            Button("Done") {
+                controller.dismissKeyboard()
+                store.selectedTextBoxID = nil
+                store.pruneEmptyTextBoxes(except: nil)
+                store.activeTool = .pen
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .background(.ultraThinMaterial, in: Capsule())
+        .shadow(radius: 6)
+        .padding(.bottom, 16)
+    }
+
+    private func formatToggleButton(
+        label: String,
+        active: Bool,
+        bold: Bool,
+        italic: Bool,
+        underline: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 14, weight: bold ? .bold : .semibold))
+                .italic(italic)
+                .underline(underline)
+                .frame(width: 28, height: 26)
+                .background(
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(active ? Color.indigo.opacity(0.22) : Color.clear)
+                )
+                .foregroundColor(active ? .indigo : .primary)
+        }
+        .buttonStyle(.plain)
+    }
+
     private func modeBanner(icon: String, text: String, doneTitle: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
             Text(text)
                 .font(.caption.weight(.medium))
             Button(doneTitle) {
+                controller.dismissKeyboard()
                 store.activeTool = .pen
             }
             .buttonStyle(.borderedProminent)
@@ -393,4 +627,4 @@ struct WorkspaceView: View {
     }
 }
 
-// EOF: WorkspaceView.swift (TeachCanvas v1.2.0)
+// EOF: WorkspaceView.swift (TeachCanvas v1.2.1)

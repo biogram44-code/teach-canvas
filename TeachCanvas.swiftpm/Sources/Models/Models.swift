@@ -296,6 +296,55 @@ struct PlacedImageItem: Identifiable, Codable, Hashable {
     }
 }
 
+enum TextFontFamily: String, Codable, CaseIterable, Identifiable {
+    case sans
+    case serif
+    case rounded
+    case mono
+    case handwriting
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .sans: return "Sans"
+        case .serif: return "Serif"
+        case .rounded: return "Rounded"
+        case .mono: return "Mono"
+        case .handwriting: return "Handwriting"
+        }
+    }
+
+    func uiFont(size: CGFloat, bold: Bool, italic: Bool) -> UIFont {
+        var traits: UIFontDescriptor.SymbolicTraits = []
+        if bold { traits.insert(.traitBold) }
+        if italic { traits.insert(.traitItalic) }
+
+        let baseFont: UIFont
+        switch self {
+        case .sans:
+            baseFont = UIFont.systemFont(ofSize: size)
+        case .serif:
+            baseFont = UIFont(name: "Georgia", size: size) ?? UIFont.systemFont(ofSize: size)
+        case .rounded:
+            if let desc = UIFont.systemFont(ofSize: size).fontDescriptor.withDesign(.rounded) {
+                baseFont = UIFont(descriptor: desc, size: size)
+            } else {
+                baseFont = UIFont.systemFont(ofSize: size)
+            }
+        case .mono:
+            baseFont = UIFont.monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular)
+        case .handwriting:
+            baseFont = UIFont(name: "MarkerFelt-Thin", size: size) ?? UIFont.systemFont(ofSize: size)
+        }
+
+        if let styled = baseFont.fontDescriptor.withSymbolicTraits(traits) {
+            return UIFont(descriptor: styled, size: size)
+        }
+        return baseFont
+    }
+}
+
 struct TextBoxItem: Identifiable, Codable, Hashable {
     var id: UUID = UUID()
     var text: String = ""
@@ -305,6 +354,10 @@ struct TextBoxItem: Identifiable, Codable, Hashable {
     var height: CGFloat = 90
     var fontSize: CGFloat = 24
     var color: CodableRGBA = CodableRGBA.defaultTwelve[0]
+    var fontFamily: TextFontFamily = .sans
+    var isBold: Bool = false
+    var isItalic: Bool = false
+    var isUnderlined: Bool = false
 
     var frame: CGRect {
         get { CGRect(x: x, y: y, width: width, height: height) }
@@ -315,12 +368,62 @@ struct TextBoxItem: Identifiable, Codable, Hashable {
             height = max(48, newValue.size.height)
         }
     }
+
+    init(
+        id: UUID = UUID(),
+        text: String = "",
+        x: CGFloat,
+        y: CGFloat,
+        width: CGFloat = 320,
+        height: CGFloat = 90,
+        fontSize: CGFloat = 24,
+        color: CodableRGBA = CodableRGBA.defaultTwelve[0],
+        fontFamily: TextFontFamily = .sans,
+        isBold: Bool = false,
+        isItalic: Bool = false,
+        isUnderlined: Bool = false
+    ) {
+        self.id = id
+        self.text = text
+        self.x = x
+        self.y = y
+        self.width = width
+        self.height = height
+        self.fontSize = fontSize
+        self.color = color
+        self.fontFamily = fontFamily
+        self.isBold = isBold
+        self.isItalic = isItalic
+        self.isUnderlined = isUnderlined
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, text, x, y, width, height, fontSize, color
+        case fontFamily, isBold, isItalic, isUnderlined
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        text = try c.decodeIfPresent(String.self, forKey: .text) ?? ""
+        x = try c.decodeIfPresent(CGFloat.self, forKey: .x) ?? 80
+        y = try c.decodeIfPresent(CGFloat.self, forKey: .y) ?? 80
+        width = try c.decodeIfPresent(CGFloat.self, forKey: .width) ?? 320
+        height = try c.decodeIfPresent(CGFloat.self, forKey: .height) ?? 90
+        fontSize = try c.decodeIfPresent(CGFloat.self, forKey: .fontSize) ?? 24
+        color = try c.decodeIfPresent(CodableRGBA.self, forKey: .color) ?? CodableRGBA.defaultTwelve[0]
+        fontFamily = try c.decodeIfPresent(TextFontFamily.self, forKey: .fontFamily) ?? .sans
+        isBold = try c.decodeIfPresent(Bool.self, forKey: .isBold) ?? false
+        isItalic = try c.decodeIfPresent(Bool.self, forKey: .isItalic) ?? false
+        isUnderlined = try c.decodeIfPresent(Bool.self, forKey: .isUnderlined) ?? false
+    }
 }
 
 struct PageItem: Identifiable, Codable, Hashable {
     var id: UUID = UUID()
     var paperColor: PaperColor = .white
     var paperPattern: PaperPattern = .dotted
+    var patternSpacing: CGFloat = 38
     var canvasPreset: CanvasSizePreset = .landscapeSlide
     var customWidth: CGFloat? = nil
     var customHeight: CGFloat? = nil
@@ -340,6 +443,7 @@ struct PageItem: Identifiable, Codable, Hashable {
         id: UUID = UUID(),
         paperColor: PaperColor = .white,
         paperPattern: PaperPattern = .dotted,
+        patternSpacing: CGFloat = 38,
         canvasPreset: CanvasSizePreset = .landscapeSlide,
         customWidth: CGFloat? = nil,
         customHeight: CGFloat? = nil,
@@ -351,6 +455,7 @@ struct PageItem: Identifiable, Codable, Hashable {
         self.id = id
         self.paperColor = paperColor
         self.paperPattern = paperPattern
+        self.patternSpacing = patternSpacing
         self.canvasPreset = canvasPreset
         self.customWidth = customWidth
         self.customHeight = customHeight
@@ -361,7 +466,7 @@ struct PageItem: Identifiable, Codable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, paperColor, paperPattern, template, canvasPreset
+        case id, paperColor, paperPattern, patternSpacing, template, canvasPreset
         case customWidth, customHeight, pdfFilename, pdfPageIndex
         case placedImages, textBoxes
     }
@@ -380,6 +485,7 @@ struct PageItem: Identifiable, Codable, Hashable {
             paperColor = .white
             paperPattern = .dotted
         }
+        patternSpacing = try c.decodeIfPresent(CGFloat.self, forKey: .patternSpacing) ?? 38
         canvasPreset = try c.decodeIfPresent(CanvasSizePreset.self, forKey: .canvasPreset) ?? .landscapeSlide
         customWidth = try c.decodeIfPresent(CGFloat.self, forKey: .customWidth)
         customHeight = try c.decodeIfPresent(CGFloat.self, forKey: .customHeight)
@@ -394,6 +500,7 @@ struct PageItem: Identifiable, Codable, Hashable {
         try c.encode(id, forKey: .id)
         try c.encode(paperColor, forKey: .paperColor)
         try c.encode(paperPattern, forKey: .paperPattern)
+        try c.encode(patternSpacing, forKey: .patternSpacing)
         try c.encode(canvasPreset, forKey: .canvasPreset)
         try c.encodeIfPresent(customWidth, forKey: .customWidth)
         try c.encodeIfPresent(customHeight, forKey: .customHeight)
@@ -410,6 +517,7 @@ struct NotebookItem: Identifiable, Codable, Hashable {
     var folderID: UUID? = nil
     var defaultPaperColor: PaperColor = .white
     var defaultPaperPattern: PaperPattern = .dotted
+    var defaultPatternSpacing: CGFloat = 38
     var defaultCanvasPreset: CanvasSizePreset = .landscapeSlide
     var pages: [PageItem] = [PageItem()]
     var createdAt: Date = Date()
@@ -421,6 +529,7 @@ struct NotebookItem: Identifiable, Codable, Hashable {
         folderID: UUID? = nil,
         defaultPaperColor: PaperColor = .white,
         defaultPaperPattern: PaperPattern = .dotted,
+        defaultPatternSpacing: CGFloat = 38,
         defaultCanvasPreset: CanvasSizePreset = .landscapeSlide,
         pages: [PageItem] = [PageItem()],
         createdAt: Date = Date(),
@@ -431,6 +540,7 @@ struct NotebookItem: Identifiable, Codable, Hashable {
         self.folderID = folderID
         self.defaultPaperColor = defaultPaperColor
         self.defaultPaperPattern = defaultPaperPattern
+        self.defaultPatternSpacing = defaultPatternSpacing
         self.defaultCanvasPreset = defaultCanvasPreset
         self.pages = pages
         self.createdAt = createdAt
@@ -438,7 +548,7 @@ struct NotebookItem: Identifiable, Codable, Hashable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, title, folderID, defaultPaperColor, defaultPaperPattern, defaultTemplate
+        case id, title, folderID, defaultPaperColor, defaultPaperPattern, defaultPatternSpacing, defaultTemplate
         case defaultCanvasPreset, pages, createdAt, updatedAt
     }
 
@@ -458,6 +568,7 @@ struct NotebookItem: Identifiable, Codable, Hashable {
             defaultPaperColor = .white
             defaultPaperPattern = .dotted
         }
+        defaultPatternSpacing = try c.decodeIfPresent(CGFloat.self, forKey: .defaultPatternSpacing) ?? 38
         defaultCanvasPreset = try c.decodeIfPresent(CanvasSizePreset.self, forKey: .defaultCanvasPreset) ?? .landscapeSlide
         pages = try c.decodeIfPresent([PageItem].self, forKey: .pages) ?? [PageItem()]
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
@@ -471,6 +582,7 @@ struct NotebookItem: Identifiable, Codable, Hashable {
         try c.encodeIfPresent(folderID, forKey: .folderID)
         try c.encode(defaultPaperColor, forKey: .defaultPaperColor)
         try c.encode(defaultPaperPattern, forKey: .defaultPaperPattern)
+        try c.encode(defaultPatternSpacing, forKey: .defaultPatternSpacing)
         try c.encode(defaultCanvasPreset, forKey: .defaultCanvasPreset)
         try c.encode(pages, forKey: .pages)
         try c.encode(createdAt, forKey: .createdAt)
@@ -492,4 +604,4 @@ struct NotebookBackupBundle: Codable {
     var assetsBase64: [String: String]
 }
 
-// EOF: Models.swift (TeachCanvas v1.2.0)
+// EOF: Models.swift (TeachCanvas v1.2.1)

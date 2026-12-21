@@ -2,14 +2,21 @@ import UIKit
 import PDFKit
 import PencilKit
 
-/// Renders paper backgrounds (Color x Pattern), PDF pages, placed images, text boxes,
-/// and PKDrawing ink consistently for both the live canvas and PDF/PNG/Lasso exports.
+/// Renders paper backgrounds (Color x Pattern x Spacing), PDF pages, placed images, formatted text boxes,
+/// and literal-color PKDrawing ink consistently for both the live canvas and PDF/PNG/Lasso exports.
 enum PageRenderer {
 
-    static func drawPaper(color: PaperColor, pattern: PaperPattern, in rect: CGRect, context: CGContext) {
+    static func drawPaper(
+        color: PaperColor,
+        pattern: PaperPattern,
+        spacing rawSpacing: CGFloat = 38,
+        in rect: CGRect,
+        context: CGContext
+    ) {
         context.saveGState()
         defer { context.restoreGState() }
 
+        let spacing = max(18, min(80, rawSpacing))
         color.uiColor.setFill()
         context.fill(rect)
 
@@ -37,12 +44,11 @@ enum PageRenderer {
             break
 
         case .lined:
-            let spacing: CGFloat = 44
-            let topMargin: CGFloat = 72
+            let topMargin: CGFloat = max(48, spacing * 1.5)
             context.setStrokeColor(lineColor.cgColor)
             context.setLineWidth(1.0)
             var y = topMargin
-            while y < rect.maxY - 24 {
+            while y < rect.maxY - 20 {
                 context.move(to: CGPoint(x: rect.minX, y: y))
                 context.addLine(to: CGPoint(x: rect.maxX, y: y))
                 y += spacing
@@ -57,7 +63,6 @@ enum PageRenderer {
             context.strokePath()
 
         case .grid:
-            let spacing: CGFloat = 36
             context.setStrokeColor(lineColor.cgColor)
             context.setLineWidth(0.85)
             var x: CGFloat = spacing
@@ -75,7 +80,6 @@ enum PageRenderer {
             context.strokePath()
 
         case .dotted:
-            let spacing: CGFloat = 36
             context.setFillColor(dotColor.cgColor)
             var y: CGFloat = spacing
             while y < rect.maxY {
@@ -113,17 +117,25 @@ enum PageRenderer {
         pdfPage.draw(with: .mediaBox, to: context)
     }
 
+    static func attributedString(for box: TextBoxItem) -> NSAttributedString {
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byWordWrapping
+        let font = box.fontFamily.uiFont(size: box.fontSize, bold: box.isBold, italic: box.isItalic)
+        var attrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: box.color.uiColor,
+            .paragraphStyle: paragraph
+        ]
+        if box.isUnderlined {
+            attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
+        }
+        return NSAttributedString(string: box.text, attributes: attrs)
+    }
+
     static func drawTextBoxes(_ boxes: [TextBoxItem]) {
-        for box in boxes where !box.text.isEmpty {
-            let paragraph = NSMutableParagraphStyle()
-            paragraph.lineBreakMode = .byWordWrapping
-            let attrs: [NSAttributedString.Key: Any] = [
-                .font: UIFont.systemFont(ofSize: box.fontSize, weight: .regular),
-                .foregroundColor: box.color.uiColor,
-                .paragraphStyle: paragraph
-            ]
+        for box in boxes where !box.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let insetRect = box.frame.insetBy(dx: 8, dy: 6)
-            (box.text as NSString).draw(in: insetRect, withAttributes: attrs)
+            attributedString(for: box).draw(in: insetRect)
         }
     }
 
@@ -161,7 +173,13 @@ enum PageRenderer {
            let pdfPage = doc.page(at: pdfIdx) {
             drawPDFPage(pdfPage, in: rect, context: context)
         } else {
-            drawPaper(color: page.paperColor, pattern: page.paperPattern, in: rect, context: context)
+            drawPaper(
+                color: page.paperColor,
+                pattern: page.paperPattern,
+                spacing: page.patternSpacing,
+                in: rect,
+                context: context
+            )
         }
 
         // Draw placed images
@@ -171,12 +189,11 @@ enum PageRenderer {
             }
         }
 
-        // Draw text boxes
+        // Draw formatted text boxes
         drawTextBoxes(page.textBoxes)
 
-        // Draw PencilKit ink on top with matching userInterfaceStyle
-        let style: UIUserInterfaceStyle = page.paperColor.isDark ? .dark : .light
-        let trait = UITraitCollection(userInterfaceStyle: style)
+        // Always render PencilKit ink in literal (.light) color space so Dark paper never shifts ink colors
+        let trait = UITraitCollection(userInterfaceStyle: .light)
         var inkImage: UIImage?
         trait.performAsCurrent {
             inkImage = drawing.image(from: rect, scale: inkScale)
@@ -192,6 +209,9 @@ final class PageBackgroundUIView: UIView {
     }
     var paperPattern: PaperPattern = .dotted {
         didSet { if oldValue != paperPattern { setNeedsDisplay() } }
+    }
+    var patternSpacing: CGFloat = 38 {
+        didSet { if abs(oldValue - patternSpacing) > 0.25 { setNeedsDisplay() } }
     }
     var pdfPage: PDFPage? = nil {
         didSet { if oldValue !== pdfPage { setNeedsDisplay() } }
@@ -212,9 +232,15 @@ final class PageBackgroundUIView: UIView {
         if let pdfPage = pdfPage {
             PageRenderer.drawPDFPage(pdfPage, in: bounds, context: ctx)
         } else {
-            PageRenderer.drawPaper(color: paperColor, pattern: paperPattern, in: bounds, context: ctx)
+            PageRenderer.drawPaper(
+                color: paperColor,
+                pattern: paperPattern,
+                spacing: patternSpacing,
+                in: bounds,
+                context: ctx
+            )
         }
     }
 }
 
-// EOF: TemplateBackgroundView.swift (TeachCanvas v1.2.0)
+// EOF: TemplateBackgroundView.swift (TeachCanvas v1.2.1)

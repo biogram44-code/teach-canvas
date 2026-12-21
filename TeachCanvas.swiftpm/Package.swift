@@ -15,8 +15,8 @@ let package = Package(
             targets: ["AppModule"],
             bundleIdentifier: "com.biogram44.teachcanvas",
             teamIdentifier: "",
-            displayVersion: "1.2.0",
-            bundleVersion: "3",
+            displayVersion: "1.2.1",
+            bundleVersion: "4",
             appIcon: .placeholder(icon: .pencil),
             accentColor: .presetColor(.indigo),
             supportedDeviceFamilies: [
@@ -43,4 +43,4 @@ let package = Package(
     ]
 )
 
-// EOF: Package.swift (TeachCanvas v1.1.0)
+// EOF: Package.swift (TeachCanvas v1.2.1)

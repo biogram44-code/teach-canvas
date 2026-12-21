@@ -18,6 +18,7 @@ struct SidebarView: View {
     @State private var folderPendingDelete: FolderItem? = nil
     @State private var notebookPendingDelete: NotebookItem? = nil
     @State private var showFolderPicker: Bool = false
+    @State private var showRenameExternalFolder: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -89,6 +90,11 @@ struct SidebarView: View {
                 store.connectExternalFolder(folderURL)
             }
         }
+        .sheet(isPresented: $showRenameExternalFolder) {
+            RenameItemSheet(title: "Rename Notes Folder", initialValue: store.storageLocationName) { newName in
+                store.renameExternalFolder(to: newName)
+            }
+        }
         .sheet(item: $renameFolderTarget) { folder in
             RenameItemSheet(title: "Rename Folder", initialValue: folder.name) { newName in
                 store.renameFolder(id: folder.id, newName: newName)
@@ -134,14 +140,50 @@ struct SidebarView: View {
     private var storageStatusBar: some View {
         HStack(spacing: 8) {
             if store.isUsingExternalFolder {
-                Image(systemName: "icloud.fill")
-                    .font(.caption)
-                    .foregroundColor(.indigo)
-                Text(store.storageLocationName)
-                    .font(.caption.weight(.medium))
-                    .foregroundColor(.primary)
-                    .lineLimit(1)
+                Menu {
+                    Button {
+                        showFolderPicker = true
+                    } label: {
+                        Label("Change Notes Folder…", systemImage: "folder.badge.gearshape")
+                    }
+
+                    Button {
+                        showRenameExternalFolder = true
+                    } label: {
+                        Label("Rename Folder…", systemImage: "pencil")
+                    }
+
+                    Button {
+                        store.reloadFromDisk()
+                    } label: {
+                        Label("Refresh from iCloud Drive", systemImage: "arrow.clockwise")
+                    }
+
+                    Divider()
+
+                    Button(role: .destructive) {
+                        store.disconnectExternalFolder()
+                    } label: {
+                        Label("Switch Back to Local Storage", systemImage: "ipad")
+                    }
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "icloud.fill")
+                            .font(.caption)
+                            .foregroundColor(.indigo)
+                        Text(store.storageLocationName)
+                            .font(.caption.weight(.medium))
+                            .foregroundColor(.primary)
+                            .lineLimit(1)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundColor(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+
                 Spacer()
+
                 Button {
                     store.reloadFromDisk()
                 } label: {

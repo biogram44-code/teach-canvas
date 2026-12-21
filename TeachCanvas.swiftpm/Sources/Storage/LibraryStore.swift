@@ -31,7 +31,14 @@ final class LibraryStore: ObservableObject {
     }
 
     // Active drawing state
-    @Published var activeTool: CanvasToolKind = .pen
+    @Published var activeTool: CanvasToolKind = .pen {
+        didSet {
+            if oldValue == .textBox && activeTool != .textBox {
+                selectedTextBoxID = nil
+                pruneEmptyTextBoxes(except: nil)
+            }
+        }
+    }
     @Published var activeColor: UIColor = CodableRGBA.defaultTwelve[0].uiColor
     @Published var penWidth: CGFloat = 3.2
     @Published var highlighterWidth: CGFloat = 22.0
@@ -238,6 +245,32 @@ final class LibraryStore: ObservableObject {
         selectedPageID = notebooks.first?.pages.first?.id
         drawingRevision += 1
         storageStatusMessage = "Switched to local storage (iCloud folder kept untouched)"
+    }
+
+    @discardableResult
+    func renameExternalFolder(to newName: String) -> Bool {
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isUsingExternalFolder,
+              !trimmed.isEmpty,
+              let currentURL = activeSecurityScopedURL else { return false }
+
+        let destURL = currentURL.deletingLastPathComponent().appendingPathComponent(trimmed, isDirectory: true)
+        if destURL == currentURL { return true }
+
+        do {
+            try fileManager.moveItem(at: currentURL, to: destURL)
+            if let newBookmark = try? destURL.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
+                UserDefaults.standard.set(newBookmark, forKey: bookmarkDefaultsKey)
+            }
+            activeSecurityScopedURL = destURL
+            rootDirectory = destURL
+            storageLocationName = destURL.lastPathComponent
+            storageStatusMessage = "Renamed folder to \"\(destURL.lastPathComponent)\""
+            return true
+        } catch {
+            storageStatusMessage = "iPadOS requires renaming this folder in the Files app, then tap Change Notes Folder."
+            return false
+        }
     }
 
     private func clearCaches() {
@@ -543,6 +576,7 @@ final class LibraryStore: ObservableObject {
         let newPage = PageItem(
             paperColor: paperColor ?? nb.defaultPaperColor,
             paperPattern: paperPattern ?? nb.defaultPaperPattern,
+            patternSpacing: nb.defaultPatternSpacing,
             canvasPreset: preset ?? nb.defaultCanvasPreset
         )
         notebooks[idx].pages.append(newPage)
@@ -608,11 +642,6 @@ final class LibraryStore: ObservableObject {
         notebooks[nbIdx].pages[pIdx].paperColor = color
         notebooks[nbIdx].defaultPaperColor = color
         notebooks[nbIdx].updatedAt = Date()
-        if color.isDark, let white = paletteColors.last?.uiColor {
-            activeColor = white
-        } else if !color.isDark, let black = paletteColors.first?.uiColor {
-            activeColor = black
-        }
         saveIndex()
     }
 
@@ -623,6 +652,18 @@ final class LibraryStore: ObservableObject {
               let pIdx = notebooks[nbIdx].pages.firstIndex(where: { $0.id == pID }) else { return }
         notebooks[nbIdx].pages[pIdx].paperPattern = pattern
         notebooks[nbIdx].defaultPaperPattern = pattern
+        notebooks[nbIdx].updatedAt = Date()
+        saveIndex()
+    }
+
+    func updateCurrentPagePatternSpacing(_ spacing: CGFloat) {
+        let clamped = max(18, min(80, spacing))
+        guard let nbID = selectedNotebookID,
+              let pID = currentPage?.id,
+              let nbIdx = notebooks.firstIndex(where: { $0.id == nbID }),
+              let pIdx = notebooks[nbIdx].pages.firstIndex(where: { $0.id == pID }) else { return }
+        notebooks[nbIdx].pages[pIdx].patternSpacing = clamped
+        notebooks[nbIdx].defaultPatternSpacing = clamped
         notebooks[nbIdx].updatedAt = Date()
         saveIndex()
     }
@@ -642,8 +683,16 @@ final class LibraryStore: ObservableObject {
 
     // MARK: - TextBox CRUD
 
+    var selectedTextBox: TextBoxItem? {
+        guard let id = selectedTextBoxID, let page = currentPage else { return nil }
+        return page.textBoxes.first(where: { $0.id == id })
+    }
+
     @discardableResult
     func addTextBox(at pagePoint: CGPoint) -> TextBoxItem? {
+        // Clean up any leftover empty text boxes before creating a fresh one
+        pruneEmptyTextBoxes(except: nil)
+
         guard let nbID = selectedNotebookID,
               let pID = currentPage?.id,
               let nbIdx = notebooks.firstIndex(where: { $0.id == nbID }),
@@ -654,9 +703,7 @@ final class LibraryStore: ObservableObject {
         let clampedX = max(20, min(pagePoint.x - boxW * 0.25, pageSize.width - boxW - 20))
         let clampedY = max(20, min(pagePoint.y - boxH * 0.25, pageSize.height - boxH - 20))
 
-        let defaultTextColor: CodableRGBA = notebooks[nbIdx].pages[pIdx].paperColor.isDark
-            ? CodableRGBA(r: 0.97, g: 0.98, b: 0.99)
-            : CodableRGBA(uiColor: activeColor)
+        let defaultTextColor = CodableRGBA(uiColor: activeColor)
 
         let item = TextBoxItem(
             text: "",
@@ -694,6 +741,25 @@ final class LibraryStore: ObservableObject {
         if selectedTextBoxID == id { selectedTextBoxID = nil }
         notebooks[nbIdx].updatedAt = Date()
         saveIndex()
+    }
+
+    func pruneEmptyTextBoxes(except keepID: UUID? = nil) {
+        guard let nbID = selectedNotebookID,
+              let pID = currentPage?.id,
+              let nbIdx = notebooks.firstIndex(where: { $0.id == nbID }),
+              let pIdx = notebooks[nbIdx].pages.firstIndex(where: { $0.id == pID }) else { return }
+        let beforeCount = notebooks[nbIdx].pages[pIdx].textBoxes.count
+        notebooks[nbIdx].pages[pIdx].textBoxes.removeAll { tb in
+            tb.id != keepID && tb.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        if let sel = selectedTextBoxID,
+           !notebooks[nbIdx].pages[pIdx].textBoxes.contains(where: { $0.id == sel }) {
+            selectedTextBoxID = nil
+        }
+        if notebooks[nbIdx].pages[pIdx].textBoxes.count != beforeCount {
+            notebooks[nbIdx].updatedAt = Date()
+            saveIndex()
+        }
     }
 
     // MARK: - Drawings Persistence (Zero-Lag Binary PKDrawing)
