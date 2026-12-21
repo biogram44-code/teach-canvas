@@ -59,6 +59,7 @@ struct WorkspaceView: View {
                         DrawingToolbarView(store: store, controller: controller, selectedPhotoItem: $selectedPhotoItem)
                     }
                 }
+                .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItemGroup(placement: .navigationBarLeading) {
                         Button {
@@ -289,58 +290,68 @@ struct WorkspaceView: View {
     // MARK: - Goodnotes-Style Multi-Notebook Tab Bar
 
     private var notebookTabBar: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(store.openNotebooks) { nb in
-                    let isActive = (nb.id == store.selectedNotebookID)
-                    HStack(spacing: 6) {
-                        Button {
-                            store.switchToTab(nb.id)
-                        } label: {
-                            HStack(spacing: 5) {
-                                Image(systemName: "doc.text")
-                                    .font(.caption2)
-                                Text(nb.title)
-                                    .font(.caption.weight(isActive ? .semibold : .regular))
-                                    .lineLimit(1)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    ForEach(store.openNotebooks) { nb in
+                        let isActive = (nb.id == store.selectedNotebookID)
+                        HStack(spacing: 6) {
+                            Button {
+                                store.switchToTab(nb.id)
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Image(systemName: "doc.text")
+                                        .font(.caption2)
+                                    Text(nb.title)
+                                        .font(.caption.weight(isActive ? .semibold : .regular))
+                                        .lineLimit(1)
+                                }
+                                .foregroundColor(isActive ? .indigo : .primary)
                             }
-                            .foregroundColor(isActive ? .indigo : .primary)
-                        }
-                        .buttonStyle(.plain)
+                            .buttonStyle(.plain)
 
-                        Button {
-                            store.closeNotebookTab(nb.id)
-                        } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(.secondary)
-                                .padding(3)
+                            Button {
+                                store.closeNotebookTab(nb.id)
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .bold))
+                                    .foregroundColor(.secondary)
+                                    .padding(2)
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7)
+                                .fill(isActive ? Color.indigo.opacity(0.16) : Color.secondary.opacity(0.10))
+                        )
+                        .id(nb.id)
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8)
-                            .fill(isActive ? Color.indigo.opacity(0.16) : Color.secondary.opacity(0.10))
-                    )
-                }
 
-                // Quick "+" button to browse Library & open another notebook in a new tab
-                Button {
-                    store.goBackToLibrary()
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.caption.weight(.bold))
-                        .foregroundColor(.secondary)
-                        .frame(width: 26, height: 26)
-                        .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
+                    // Quick "+" button to browse Library & open another notebook in a new tab
+                    Button {
+                        store.goBackToLibrary()
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.caption.weight(.bold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 24, height: 24)
+                            .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open Another Notebook in a New Tab")
                 }
-                .buttonStyle(.plain)
-                .help("Open Another Notebook in a New Tab")
+                .padding(.horizontal, 12)
+                .padding(.vertical, 4)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
+            .onChange(of: store.selectedNotebookID) { newID in
+                if let id = newID {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo(id, anchor: .center)
+                    }
+                }
+            }
         }
         .background(.bar)
         .overlay(alignment: .bottom) { Divider() }

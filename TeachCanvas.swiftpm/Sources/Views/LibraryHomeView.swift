@@ -371,6 +371,7 @@ struct LibraryHomeView: View {
     }
 
     private func notebookCard(_ notebook: NotebookItem) -> some View {
+        let _ = store.thumbnailRevision
         let firstPage = notebook.pages.first
         let isOpenInTab = store.openNotebookIDs.contains(notebook.id)
         return Button {
@@ -378,18 +379,26 @@ struct LibraryHomeView: View {
         } label: {
             VStack(alignment: .leading, spacing: 10) {
                 ZStack(alignment: .topTrailing) {
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(firstPage?.paperColor.swiftUIColor ?? Color.white)
-                        .frame(height: 112)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 12)
-                                .stroke(isOpenInTab ? Color.indigo : Color.secondary.opacity(0.25), lineWidth: isOpenInTab ? 2 : 1)
-                        )
-                        .overlay(
-                            Image(systemName: firstPage?.pdfFilename != nil ? "doc.richtext" : (firstPage?.paperPattern.systemImage ?? "doc"))
-                                .font(.system(size: 28))
-                                .foregroundColor((firstPage?.paperColor.isDark ?? false) ? .white.opacity(0.75) : .secondary.opacity(0.6))
-                        )
+                    if let page = firstPage {
+                        Image(uiImage: store.thumbnail(for: page))
+                            .resizable()
+                            .scaledToFill()
+                            .frame(height: 118)
+                            .frame(maxWidth: .infinity)
+                            .clipShape(RoundedRectangle(cornerRadius: 12))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(isOpenInTab ? Color.indigo : Color.secondary.opacity(0.25), lineWidth: isOpenInTab ? 2 : 1)
+                            )
+                    } else {
+                        RoundedRectangle(cornerRadius: 12)
+                            .fill(Color.white)
+                            .frame(height: 118)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 12)
+                                    .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                            )
+                    }
 
                     if isOpenInTab {
                         Text("OPEN")

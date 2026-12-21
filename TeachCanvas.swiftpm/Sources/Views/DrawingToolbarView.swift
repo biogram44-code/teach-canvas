@@ -43,9 +43,9 @@ struct DrawingToolbarView: View {
                         toolbarContents
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
+                    .padding(.vertical, 5)
                 }
-                .frame(height: 54)
+                .frame(height: 46)
                 .background(.ultraThinMaterial)
                 .overlay(alignment: store.toolbarPosition == .top ? .bottom : .top) {
                     Divider()

@@ -46,6 +46,8 @@ final class LibraryStore: ObservableObject {
 
     // Revision counter bumped when Lasso / ShapeSnap / Dashed / Clear mutates PKDrawing programmatically
     @Published var drawingRevision: Int = 0
+    // Revision counter bumped when a page thumbnail needs to refresh
+    @Published var thumbnailRevision: Int = 0
 
     // In-app clipboard for Lasso Copy / Cut / Paste across pages & notebooks
     @Published var copiedStrokes: [PKStroke] = []
@@ -63,10 +65,11 @@ final class LibraryStore: ObservableObject {
 
     private var isBootstrapping: Bool = true
 
-    // Lightweight caches so page switching feels instant
+    // Lightweight caches so page switching and thumbnail previews feel instant
     private var drawingCache: [UUID: PKDrawing] = [:]
     private var imageCache: [String: UIImage] = [:]
     private var pdfDocCache: [String: PDFDocument] = [:]
+    private var thumbnailCache: [UUID: UIImage] = [:]
 
     private let fileManager = FileManager.default
     private let localSandboxRoot: URL
@@ -418,6 +421,23 @@ final class LibraryStore: ObservableObject {
         drawingCache.removeAll()
         imageCache.removeAll()
         pdfDocCache.removeAll()
+        thumbnailCache.removeAll()
+        thumbnailRevision += 1
+    }
+
+    func thumbnail(for page: PageItem) -> UIImage {
+        if let cached = thumbnailCache[page.id] {
+            return cached
+        }
+        let drawing = loadDrawing(for: page.id)
+        let rendered = PageRenderer.renderCompositeImage(page: page, drawing: drawing, store: self, scale: 0.22)
+        thumbnailCache[page.id] = rendered
+        return rendered
+    }
+
+    func invalidateThumbnail(for pageID: UUID) {
+        thumbnailCache.removeValue(forKey: pageID)
+        thumbnailRevision += 1
     }
 
     private func migrateFiles(from sourceRoot: URL, to destRoot: URL) {
@@ -814,6 +834,7 @@ final class LibraryStore: ObservableObject {
         notebooks[nbIdx].pages[pIdx].paperColor = color
         notebooks[nbIdx].defaultPaperColor = color
         notebooks[nbIdx].updatedAt = Date()
+        invalidateThumbnail(for: pID)
         saveIndex()
     }
 
@@ -825,6 +846,7 @@ final class LibraryStore: ObservableObject {
         notebooks[nbIdx].pages[pIdx].paperPattern = pattern
         notebooks[nbIdx].defaultPaperPattern = pattern
         notebooks[nbIdx].updatedAt = Date()
+        invalidateThumbnail(for: pID)
         saveIndex()
     }
 
@@ -837,6 +859,7 @@ final class LibraryStore: ObservableObject {
         notebooks[nbIdx].pages[pIdx].patternSpacing = clamped
         notebooks[nbIdx].defaultPatternSpacing = clamped
         notebooks[nbIdx].updatedAt = Date()
+        invalidateThumbnail(for: pID)
         saveIndex()
     }
 
@@ -850,6 +873,7 @@ final class LibraryStore: ObservableObject {
         notebooks[nbIdx].pages[pIdx].customHeight = nil
         notebooks[nbIdx].defaultCanvasPreset = preset
         notebooks[nbIdx].updatedAt = Date()
+        invalidateThumbnail(for: pID)
         saveIndex()
     }
 
@@ -951,6 +975,8 @@ final class LibraryStore: ObservableObject {
 
     func saveDrawing(_ drawing: PKDrawing, for pageID: UUID, bumpRevision: Bool = false) {
         drawingCache[pageID] = drawing
+        thumbnailCache.removeValue(forKey: pageID)
+        thumbnailRevision += 1
         let data = drawing.dataRepresentation()
         let url = drawingURL(for: pageID)
         DispatchQueue.global(qos: .utility).async {

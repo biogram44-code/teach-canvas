@@ -28,6 +28,7 @@ struct PagesSidebarView: View {
             Divider()
 
             ScrollView {
+                let _ = store.thumbnailRevision
                 LazyVStack(spacing: 10) {
                     ForEach(Array(notebook.pages.enumerated()), id: \.element.id) { idx, page in
                         let isCurrent = (store.currentPage?.id == page.id)
@@ -35,20 +36,18 @@ struct PagesSidebarView: View {
                             store.selectPage(page.id)
                         } label: {
                             VStack(spacing: 6) {
-                                RoundedRectangle(cornerRadius: 8)
-                                    .fill(page.paperColor.swiftUIColor)
-                                    .frame(height: 82)
+                                Image(uiImage: store.thumbnail(for: page))
+                                    .resizable()
+                                    .scaledToFill()
+                                    .frame(height: 92)
+                                    .frame(maxWidth: .infinity)
+                                    .clipShape(RoundedRectangle(cornerRadius: 8))
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 8)
                                             .stroke(
                                                 isCurrent ? Color.indigo : Color.secondary.opacity(0.35),
                                                 lineWidth: isCurrent ? 2.5 : 1
                                             )
-                                    )
-                                    .overlay(
-                                        Image(systemName: page.pdfFilename != nil ? "doc.richtext" : page.paperPattern.systemImage)
-                                            .font(.title3)
-                                            .foregroundColor(page.paperColor.isDark ? .white.opacity(0.8) : .secondary)
                                     )
 
                                 HStack {
