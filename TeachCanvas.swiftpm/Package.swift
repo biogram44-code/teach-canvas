@@ -15,8 +15,8 @@ let package = Package(
             targets: ["AppModule"],
             bundleIdentifier: "com.biogram44.teachcanvas",
             teamIdentifier: "",
-            displayVersion: "1.0.0",
-            bundleVersion: "1",
+            displayVersion: "1.1.0",
+            bundleVersion: "2",
             appIcon: .placeholder(icon: .pencil),
             accentColor: .presetColor(.indigo),
             supportedDeviceFamilies: [
@@ -29,6 +29,9 @@ let package = Package(
                 .landscapeLeft,
                 .portraitUpsideDown(.when(deviceFamilies: [.pad]))
             ],
+            capabilities: [
+                .fileAccess(.userSelectedFiles, mode: .readWrite)
+            ],
             appCategory: .education
         )
     ],
@@ -40,4 +43,4 @@ let package = Package(
     ]
 )
 
-// EOF: Package.swift (TeachCanvas v1.0.0)
+// EOF: Package.swift (TeachCanvas v1.1.0)

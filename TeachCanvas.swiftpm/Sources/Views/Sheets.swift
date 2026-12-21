@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct CreateFolderSheet: View {
     @EnvironmentObject var store: LibraryStore
@@ -227,9 +228,60 @@ struct SettingsSheet: View {
     @EnvironmentObject var store: LibraryStore
     @Environment(\.dismiss) private var dismiss
 
+    @State private var showFolderPicker: Bool = false
+
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    HStack {
+                        Image(systemName: store.isUsingExternalFolder ? "icloud.fill" : "ipad")
+                            .foregroundColor(store.isUsingExternalFolder ? .indigo : .secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(store.storageLocationName)
+                                .font(.subheadline.weight(.medium))
+                            Text(store.isUsingExternalFolder
+                                 ? "Safe across app updates & synced via iCloud Drive"
+                                 : "Stored inside this playground only")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+
+                    Button {
+                        showFolderPicker = true
+                    } label: {
+                        Label(
+                            store.isUsingExternalFolder ? "Change Notes Folder…" : "Choose iCloud Drive / Files Folder…",
+                            systemImage: "folder.badge.gearshape"
+                        )
+                    }
+
+                    if store.isUsingExternalFolder {
+                        Button {
+                            store.reloadFromDisk()
+                        } label: {
+                            Label("Refresh Notes from Folder", systemImage: "arrow.clockwise")
+                        }
+
+                        Button(role: .destructive) {
+                            store.disconnectExternalFolder()
+                        } label: {
+                            Label("Switch Back to Local Storage", systemImage: "ipad")
+                        }
+                    }
+
+                    if let msg = store.storageStatusMessage {
+                        Text(msg)
+                            .font(.caption)
+                            .foregroundColor(.indigo)
+                    }
+                } header: {
+                    Text("Notes Storage (iCloud Drive / Files)")
+                } footer: {
+                    Text("Tip: Create a folder like \"TeachCanvas Notes\" in iCloud Drive and select it here. When you install a new app version or switch iPads, just pick the same folder and all your notes appear immediately.")
+                }
+
                 Section("Tool Panel Position") {
                     Picker("Dock Position", selection: $store.toolbarPosition) {
                         ForEach(ToolbarPosition.allCases) { pos in
@@ -266,8 +318,17 @@ struct SettingsSheet: View {
                     Button("Done") { dismiss() }
                 }
             }
+            .fileImporter(
+                isPresented: $showFolderPicker,
+                allowedContentTypes: [.folder],
+                allowsMultipleSelection: false
+            ) { result in
+                if case .success(let urls) = result, let url = urls.first {
+                    store.connectExternalFolder(url)
+                }
+            }
         }
     }
 }
 
-// EOF: Sheets.swift (TeachCanvas v1.0.0)
+// EOF: Sheets.swift (TeachCanvas v1.1.0)

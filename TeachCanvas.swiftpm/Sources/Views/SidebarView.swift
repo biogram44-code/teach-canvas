@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SidebarView: View {
     @EnvironmentObject var store: LibraryStore
@@ -16,9 +17,12 @@ struct SidebarView: View {
     @State private var renameNotebookTarget: NotebookItem? = nil
     @State private var folderPendingDelete: FolderItem? = nil
     @State private var notebookPendingDelete: NotebookItem? = nil
+    @State private var showFolderPicker: Bool = false
 
     var body: some View {
         VStack(spacing: 0) {
+            storageStatusBar
+
             List {
                 if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     searchResultsSection
@@ -76,6 +80,15 @@ struct SidebarView: View {
             .background(.ultraThinMaterial)
         }
         .navigationTitle(AppMeta.name)
+        .fileImporter(
+            isPresented: $showFolderPicker,
+            allowedContentTypes: [.folder],
+            allowsMultipleSelection: false
+        ) { result in
+            if case .success(let urls) = result, let folderURL = urls.first {
+                store.connectExternalFolder(folderURL)
+            }
+        }
         .sheet(item: $renameFolderTarget) { folder in
             RenameItemSheet(title: "Rename Folder", initialValue: folder.name) { newName in
                 store.renameFolder(id: folder.id, newName: newName)
@@ -117,6 +130,50 @@ struct SidebarView: View {
     }
 
     // MARK: - Sections
+
+    private var storageStatusBar: some View {
+        HStack(spacing: 8) {
+            if store.isUsingExternalFolder {
+                Image(systemName: "icloud.fill")
+                    .font(.caption)
+                    .foregroundColor(.indigo)
+                Text(store.storageLocationName)
+                    .font(.caption.weight(.medium))
+                    .foregroundColor(.primary)
+                    .lineLimit(1)
+                Spacer()
+                Button {
+                    store.reloadFromDisk()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.indigo)
+                }
+                .buttonStyle(.plain)
+                .help("Refresh notes from iCloud Drive / Files")
+            } else {
+                Button {
+                    showFolderPicker = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "icloud.and.arrow.up")
+                            .font(.caption)
+                        Text("Link iCloud Drive Folder")
+                            .font(.caption.weight(.semibold))
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
+                    .foregroundColor(.indigo)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.indigo.opacity(store.isUsingExternalFolder ? 0.06 : 0.10))
+    }
 
     private var foldersSection: some View {
         Section {

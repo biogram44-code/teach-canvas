@@ -32,26 +32,41 @@ final class LibraryStore: ObservableObject {
     @Published var highlighterWidth: CGFloat = 22.0
     @Published var selectedPlacedImageID: UUID? = nil
 
+    // External folder storage state (iCloud Drive / Files)
+    @Published var isUsingExternalFolder: Bool = false
+    @Published var storageLocationName: String = "On This iPad (Local)"
+    @Published var storageStatusMessage: String? = nil
+
     // Lightweight caches so page switching feels instant
     private var drawingCache: [UUID: PKDrawing] = [:]
     private var imageCache: [String: UIImage] = [:]
     private var pdfDocCache: [String: PDFDocument] = [:]
 
     private let fileManager = FileManager.default
-    private let rootDirectory: URL
-    private let drawingsDirectory: URL
-    private let assetsDirectory: URL
-    private let indexFileURL: URL
+    private let localSandboxRoot: URL
+    private var rootDirectory: URL
+    private var activeSecurityScopedURL: URL? = nil
+    private let bookmarkDefaultsKey = "tc.externalFolderBookmark"
+
+    private var drawingsDirectory: URL {
+        rootDirectory.appendingPathComponent("drawings", isDirectory: true)
+    }
+    private var assetsDirectory: URL {
+        rootDirectory.appendingPathComponent("assets", isDirectory: true)
+    }
+    private var indexFileURL: URL {
+        rootDirectory.appendingPathComponent("index.json")
+    }
 
     init() {
         let docs = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? fileManager.temporaryDirectory
-        self.rootDirectory = docs.appendingPathComponent("TeachCanvasLibrary", isDirectory: true)
-        self.drawingsDirectory = rootDirectory.appendingPathComponent("drawings", isDirectory: true)
-        self.assetsDirectory = rootDirectory.appendingPathComponent("assets", isDirectory: true)
-        self.indexFileURL = rootDirectory.appendingPathComponent("index.json")
+        let sandbox = docs.appendingPathComponent("TeachCanvasLibrary", isDirectory: true)
+        self.localSandboxRoot = sandbox
+        self.rootDirectory = sandbox
 
         loadPreferences()
+        restoreExternalFolderBookmarkIfAvailable()
         ensureDirectories()
         loadIndex()
 
@@ -59,6 +74,169 @@ final class LibraryStore: ObservableObject {
             seedStarterLibrary()
         }
         selectInitialNotebookIfNeeded()
+    }
+
+    // MARK: - External Folder (iCloud Drive / Files) Storage
+
+    private func restoreExternalFolderBookmarkIfAvailable() {
+        guard let data = UserDefaults.standard.data(forKey: bookmarkDefaultsKey) else {
+            return
+        }
+        var isStale = false
+        guard let url = try? URL(
+            resolvingBookmarkData: data,
+            options: [],
+            relativeTo: nil,
+            bookmarkDataIsStale: &isStale
+        ) else {
+            return
+        }
+        guard url.startAccessingSecurityScopedResource() else {
+            return
+        }
+        activeSecurityScopedURL = url
+        rootDirectory = url
+        isUsingExternalFolder = true
+        storageLocationName = url.lastPathComponent
+
+        if isStale, let refreshed = try? url.bookmarkData(
+            options: [],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) {
+            UserDefaults.standard.set(refreshed, forKey: bookmarkDefaultsKey)
+        }
+    }
+
+    /// Connects a user-selected iCloud Drive / Files folder as the persistent notes library.
+    /// If the folder already has a TeachCanvas library (`index.json`), loads it directly (zero data loss on updates!).
+    /// Otherwise, copies the current library into the new folder seamlessly.
+    @discardableResult
+    func connectExternalFolder(_ url: URL) -> Bool {
+        guard url.startAccessingSecurityScopedResource() else {
+            storageStatusMessage = "Could not access selected folder."
+            return false
+        }
+
+        guard let bookmark = try? url.bookmarkData(
+            options: [],
+            includingResourceValuesForKeys: nil,
+            relativeTo: nil
+        ) else {
+            url.stopAccessingSecurityScopedResource()
+            storageStatusMessage = "Could not save folder permission."
+            return false
+        }
+
+        let previousRoot = rootDirectory
+        let targetIndex = url.appendingPathComponent("index.json")
+        let targetAlreadyHasLibrary = fileManager.fileExists(atPath: targetIndex.path)
+
+        // Stop accessing any previous external folder before switching
+        if let prevScoped = activeSecurityScopedURL, prevScoped != url {
+            prevScoped.stopAccessingSecurityScopedResource()
+        }
+
+        activeSecurityScopedURL = url
+        rootDirectory = url
+        isUsingExternalFolder = true
+        storageLocationName = url.lastPathComponent
+        UserDefaults.standard.set(bookmark, forKey: bookmarkDefaultsKey)
+
+        ensureDirectories()
+
+        if targetAlreadyHasLibrary {
+            // Load existing library from iCloud Drive / Files (app update or second iPad!)
+            clearCaches()
+            folders = []
+            notebooks = []
+            loadIndex()
+            selectedNotebookID = notebooks.first?.id
+            selectedFolderID = notebooks.first?.folderID
+            selectedPageID = notebooks.first?.pages.first?.id
+            storageStatusMessage = "Loaded existing notes from \"\(url.lastPathComponent)\""
+        } else if previousRoot != url {
+            // Migrate existing notes into the newly linked folder
+            migrateFiles(from: previousRoot, to: url)
+            saveIndex()
+            clearCaches()
+            storageStatusMessage = "Moved notes to \"\(url.lastPathComponent)\""
+        } else {
+            storageStatusMessage = "Connected to \"\(url.lastPathComponent)\""
+        }
+        return true
+    }
+
+    /// Reloads index and clears caches so changes synced via iCloud Drive from another iPad appear immediately.
+    func reloadFromDisk() {
+        let prevNotebookID = selectedNotebookID
+        let prevPageID = selectedPageID
+
+        ensureDirectories()
+        clearCaches()
+        loadIndex()
+
+        if let prevNB = prevNotebookID, notebooks.contains(where: { $0.id == prevNB }) {
+            selectedNotebookID = prevNB
+            if let nb = currentNotebook,
+               let prevP = prevPageID,
+               nb.pages.contains(where: { $0.id == prevP }) {
+                selectedPageID = prevP
+            } else {
+                selectedPageID = currentNotebook?.pages.first?.id
+            }
+        } else {
+            selectedNotebookID = notebooks.first?.id
+            selectedFolderID = notebooks.first?.folderID
+            selectedPageID = notebooks.first?.pages.first?.id
+        }
+        objectWillChange.send()
+        storageStatusMessage = "Refreshed from \"\(storageLocationName)\""
+    }
+
+    func disconnectExternalFolder() {
+        activeSecurityScopedURL?.stopAccessingSecurityScopedResource()
+        activeSecurityScopedURL = nil
+        UserDefaults.standard.removeObject(forKey: bookmarkDefaultsKey)
+
+        rootDirectory = localSandboxRoot
+        isUsingExternalFolder = false
+        storageLocationName = "On This iPad (Local)"
+        ensureDirectories()
+        clearCaches()
+        folders = []
+        notebooks = []
+        loadIndex()
+        if folders.isEmpty && notebooks.isEmpty {
+            seedStarterLibrary()
+        }
+        selectedNotebookID = notebooks.first?.id
+        selectedFolderID = notebooks.first?.folderID
+        selectedPageID = notebooks.first?.pages.first?.id
+        storageStatusMessage = "Switched to local storage (iCloud folder kept untouched)"
+    }
+
+    private func clearCaches() {
+        drawingCache.removeAll()
+        imageCache.removeAll()
+        pdfDocCache.removeAll()
+    }
+
+    private func migrateFiles(from sourceRoot: URL, to destRoot: URL) {
+        let subdirs = ["drawings", "assets"]
+        for sub in subdirs {
+            let srcDir = sourceRoot.appendingPathComponent(sub, isDirectory: true)
+            let dstDir = destRoot.appendingPathComponent(sub, isDirectory: true)
+            try? fileManager.createDirectory(at: dstDir, withIntermediateDirectories: true)
+            guard let items = try? fileManager.contentsOfDirectory(atPath: srcDir.path) else { continue }
+            for name in items {
+                let srcFile = srcDir.appendingPathComponent(name)
+                let dstFile = dstDir.appendingPathComponent(name)
+                if !fileManager.fileExists(atPath: dstFile.path) {
+                    try? fileManager.copyItem(at: srcFile, to: dstFile)
+                }
+            }
+        }
     }
 
     // MARK: - Setup & Preferences
