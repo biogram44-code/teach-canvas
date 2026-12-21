@@ -240,7 +240,7 @@ struct SidebarView: View {
                     HStack(spacing: 10) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 5)
-                                .fill(page.template.isDark ? Color(red: 0.14, green: 0.16, blue: 0.21) : Color.white)
+                                .fill(page.paperColor.swiftUIColor)
                                 .frame(width: 34, height: 26)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 5)
@@ -249,16 +249,16 @@ struct SidebarView: View {
                                             lineWidth: store.currentPage?.id == page.id ? 2 : 1
                                         )
                                 )
-                            Image(systemName: page.pdfFilename != nil ? "doc.richtext" : page.template.systemImage)
+                            Image(systemName: page.pdfFilename != nil ? "doc.richtext" : page.paperPattern.systemImage)
                                 .font(.caption2)
-                                .foregroundColor(page.template.isDark ? .white : .secondary)
+                                .foregroundColor(page.paperColor.isDark ? .white : .secondary)
                         }
 
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Page \(idx + 1)")
                                 .font(.subheadline.weight(store.currentPage?.id == page.id ? .semibold : .regular))
                                 .foregroundColor(.primary)
-                            Text(page.pdfFilename != nil ? "PDF Slide" : page.template.title)
+                            Text(page.pdfFilename != nil ? "PDF Slide" : "\(page.paperColor.title) • \(page.paperPattern.title)")
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
                         }

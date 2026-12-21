@@ -23,23 +23,23 @@ struct WorkspaceView: View {
             if let notebook = store.currentNotebook, let page = store.currentPage {
                 VStack(spacing: 0) {
                     if store.toolbarPosition == .top {
-                        DrawingToolbarView(store: store, controller: controller)
+                        DrawingToolbarView(store: store, controller: controller, selectedPhotoItem: $selectedPhotoItem)
                     }
 
                     HStack(spacing: 0) {
                         if store.toolbarPosition == .left {
-                            DrawingToolbarView(store: store, controller: controller)
+                            DrawingToolbarView(store: store, controller: controller, selectedPhotoItem: $selectedPhotoItem)
                         }
 
                         canvasStage(notebook: notebook, page: page)
 
                         if store.toolbarPosition == .right {
-                            DrawingToolbarView(store: store, controller: controller)
+                            DrawingToolbarView(store: store, controller: controller, selectedPhotoItem: $selectedPhotoItem)
                         }
                     }
 
                     if store.toolbarPosition == .bottom {
-                        DrawingToolbarView(store: store, controller: controller)
+                        DrawingToolbarView(store: store, controller: controller, selectedPhotoItem: $selectedPhotoItem)
                     }
                 }
                 .toolbar {
@@ -50,9 +50,7 @@ struct WorkspaceView: View {
                     ToolbarItemGroup(placement: .navigationBarTrailing) {
                         // Page navigation + Add Page
                         HStack(spacing: 4) {
-                            Button {
-                                store.goToPreviousPage()
-                            } label: {
+                            Button { store.goToPreviousPage() } label: {
                                 Image(systemName: "chevron.left")
                             }
                             .disabled(store.currentPageIndex <= 0)
@@ -61,29 +59,40 @@ struct WorkspaceView: View {
                                 .font(.caption.monospacedDigit().weight(.semibold))
                                 .foregroundColor(.secondary)
 
-                            Button {
-                                store.goToNextPage()
-                            } label: {
+                            Button { store.goToNextPage() } label: {
                                 Image(systemName: "chevron.right")
                             }
                             .disabled(store.currentPageIndex + 1 >= notebook.pages.count)
 
-                            Button {
-                                store.addPage(to: notebook.id)
-                            } label: {
+                            Button { store.addPage(to: notebook.id) } label: {
                                 Image(systemName: "plus.rectangle.on.rectangle")
                             }
                             .help("Add Page")
                         }
 
-                        // Paper Templates & Canvas Size
+                        // Goodnotes-style Paper Background (Color x Pattern + Size)
                         Menu {
-                            Section("Paper Template") {
-                                ForEach(PageTemplate.allCases) { tpl in
+                            Section("Paper Color") {
+                                ForEach(PaperColor.allCases) { col in
                                     Button {
-                                        store.updateCurrentPageTemplate(tpl)
+                                        store.updateCurrentPagePaperColor(col)
                                     } label: {
-                                        Label(tpl.title, systemImage: tpl.systemImage)
+                                        Label(
+                                            col.title,
+                                            systemImage: page.paperColor == col ? "checkmark.circle.fill" : "circle"
+                                        )
+                                    }
+                                }
+                            }
+                            Section("Paper Pattern") {
+                                ForEach(PaperPattern.allCases) { pat in
+                                    Button {
+                                        store.updateCurrentPagePaperPattern(pat)
+                                    } label: {
+                                        Label(
+                                            pat.title,
+                                            systemImage: page.paperPattern == pat ? "checkmark" : pat.systemImage
+                                        )
                                     }
                                 }
                             }
@@ -102,6 +111,16 @@ struct WorkspaceView: View {
                             } label: {
                                 Label("Fit Page to Screen", systemImage: "arrow.up.left.and.arrow.down.right")
                             }
+                            if !page.placedImages.isEmpty {
+                                Button {
+                                    store.activeTool = (store.activeTool == .moveImages) ? .pen : .moveImages
+                                } label: {
+                                    Label(
+                                        store.activeTool == .moveImages ? "Done Arranging Images" : "Move / Resize Images",
+                                        systemImage: "photo.on.rectangle.angled"
+                                    )
+                                }
+                            }
                             Button(role: .destructive) {
                                 showClearPageAlert = true
                             } label: {
@@ -110,9 +129,9 @@ struct WorkspaceView: View {
                         } label: {
                             Image(systemName: "square.grid.2x2")
                         }
-                        .help("Templates & Page Size")
+                        .help("Paper Background (White / Yellowish / Dark × Empty / Lined / Dotted / Grid)")
 
-                        // Import PDF / Slides
+                        // Import PDF / Image from Files / Backup
                         Menu {
                             Button {
                                 appendPDFToCurrent = false
@@ -126,6 +145,11 @@ struct WorkspaceView: View {
                             } label: {
                                 Label("Append PDF Pages Here", systemImage: "doc.on.doc")
                             }
+                            Button {
+                                showImageFileImporter = true
+                            } label: {
+                                Label("Import Image from Files", systemImage: "folder")
+                            }
                             Divider()
                             Button {
                                 showBackupImporter = true
@@ -135,44 +159,18 @@ struct WorkspaceView: View {
                         } label: {
                             Image(systemName: "doc.badge.arrow.up")
                         }
-                        .help("Import PDF or Backup")
+                        .help("Import PDF, Image File, or Backup")
 
-                        // Insert Image (Photos or Files)
-                        Menu {
-                            PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-                                Label("From Photos Library", systemImage: "photo.on.rectangle")
-                            }
-                            Button {
-                                showImageFileImporter = true
-                            } label: {
-                                Label("From Files / iCloud Drive", systemImage: "folder")
-                            }
-                            if !page.placedImages.isEmpty {
-                                Divider()
-                                Button {
-                                    store.activeTool = (store.activeTool == .moveImages) ? .pen : .moveImages
-                                } label: {
-                                    Label(
-                                        store.activeTool == .moveImages ? "Done Arranging Images" : "Move / Resize Images",
-                                        systemImage: "arrow.up.and.down.and.arrow.left.and.right"
-                                    )
-                                }
-                            }
-                        } label: {
-                            Image(systemName: "photo.badge.plus")
-                        }
-                        .help("Insert Image")
-
-                        // Present Mode
+                        // AirPlay-Ready Presentation Mode
                         Button {
                             showPresentation = true
                         } label: {
-                            Image(systemName: "play.rectangle.fill")
+                            Image(systemName: "airplayvideo")
                                 .foregroundColor(.indigo)
                         }
-                        .help("Presentation Mode + Laser Pointer")
+                        .help("Presenter Mode (Clean Full-Screen for AirPlay + Laser Pointer)")
 
-                        // Share & Export (AirDrop / WhatsApp / PDF / PNG / Lasso)
+                        // Share & Export (AirDrop / WhatsApp / PDF / PNG / Backup)
                         Menu {
                             Button {
                                 if let url = ExportManager.exportNotebookToPDF(notebook: notebook, store: store) {
@@ -201,9 +199,9 @@ struct WorkspaceView: View {
                             Divider()
 
                             Button {
-                                store.activeTool = .lassoShare
+                                store.activeTool = .lasso
                             } label: {
-                                Label("Lasso & Share Snippet", systemImage: "crop")
+                                Label("Lasso & Screenshot Snippet", systemImage: "lasso")
                             }
 
                             Divider()
@@ -245,7 +243,7 @@ struct WorkspaceView: View {
                 defer { if accessed { url.stopAccessingSecurityScopedResource() } }
                 if let data = try? Data(contentsOf: url), let img = UIImage(data: data) {
                     store.addImageToCurrentPage(img)
-                    showToast("Image added — drag to position or resize")
+                    showToast("Image added — drag to move or resize")
                 }
             }
         }
@@ -267,7 +265,7 @@ struct WorkspaceView: View {
                     await MainActor.run {
                         store.addImageToCurrentPage(img)
                         selectedPhotoItem = nil
-                        showToast("Image added — drag to position or resize")
+                        showToast("Image added — drag to move or resize")
                     }
                 }
             }
@@ -293,29 +291,30 @@ struct WorkspaceView: View {
 
             if store.activeTool == .laserPointer {
                 LaserPointerOverlay()
-            } else if store.activeTool == .lassoShare {
-                LassoShareOverlay(store: store, controller: controller, page: page) { croppedImage in
-                    store.activeTool = .pen
+            } else if store.activeTool == .lasso {
+                GoodnotesLassoOverlay(store: store, controller: controller, page: page) { croppedImage in
                     sharePayload = SharePayload(items: [croppedImage])
                 }
             }
 
-            if store.activeTool == .moveImages {
-                HStack(spacing: 12) {
-                    Image(systemName: "hand.point.up.left.fill")
-                    Text("Drag images to move • Bottom-right dot to resize")
-                        .font(.caption.weight(.medium))
-                    Button("Done") {
-                        store.activeTool = .pen
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .background(.ultraThinMaterial, in: Capsule())
-                .shadow(radius: 6)
-                .padding(.bottom, 16)
+            if store.activeTool == .shape {
+                modeBanner(
+                    icon: "square.on.circle",
+                    text: "Shape Mode — draw lines, circles, rectangles, or triangles",
+                    doneTitle: "Pen"
+                )
+            } else if store.activeTool == .textBox {
+                modeBanner(
+                    icon: "textbox",
+                    text: "Tap anywhere to add a text box • Drag to move • A-/A+ to resize",
+                    doneTitle: "Done"
+                )
+            } else if store.activeTool == .moveImages {
+                modeBanner(
+                    icon: "hand.point.up.left.fill",
+                    text: "Drag images to move • Bottom-right dot to resize",
+                    doneTitle: "Done"
+                )
             }
 
             if let toast = statusBanner {
@@ -329,6 +328,24 @@ struct WorkspaceView: View {
                     .transition(.opacity)
             }
         }
+    }
+
+    private func modeBanner(icon: String, text: String, doneTitle: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+            Text(text)
+                .font(.caption.weight(.medium))
+            Button(doneTitle) {
+                store.activeTool = .pen
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: Capsule())
+        .shadow(radius: 6)
+        .padding(.bottom, 16)
     }
 
     private func breadcrumbTitle(notebook: NotebookItem) -> some View {
@@ -376,4 +393,4 @@ struct WorkspaceView: View {
     }
 }
 
-// EOF: WorkspaceView.swift (TeachCanvas v1.0.0)
+// EOF: WorkspaceView.swift (TeachCanvas v1.2.0)

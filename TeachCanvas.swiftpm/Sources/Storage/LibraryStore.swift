@@ -23,14 +23,27 @@ final class LibraryStore: ObservableObject {
     @Published var useObjectEraser: Bool = true {
         didSet { UserDefaults.standard.set(useObjectEraser, forKey: "tc.useObjectEraser") }
     }
+    @Published var penStyle: PenStyle = .ballPen {
+        didSet { UserDefaults.standard.set(penStyle.rawValue, forKey: "tc.penStyle") }
+    }
+    @Published var paletteColors: [CodableRGBA] = CodableRGBA.defaultTwelve {
+        didSet { savePaletteColors() }
+    }
 
     // Active drawing state
     @Published var activeTool: CanvasToolKind = .pen
-    @Published var activeColor: UIColor = InkPaletteColor.presets[0].uiColor
-    @Published var penWidth: CGFloat = 3.5
-    @Published var markerWidth: CGFloat = 8.0
+    @Published var activeColor: UIColor = CodableRGBA.defaultTwelve[0].uiColor
+    @Published var penWidth: CGFloat = 3.2
     @Published var highlighterWidth: CGFloat = 22.0
+    @Published var eraserWidth: CGFloat = 20.0
     @Published var selectedPlacedImageID: UUID? = nil
+    @Published var selectedTextBoxID: UUID? = nil
+
+    // Revision counter bumped when Lasso / ShapeSnap / Clear mutates PKDrawing programmatically
+    @Published var drawingRevision: Int = 0
+
+    // In-app clipboard for Lasso Copy / Cut / Paste across pages & notebooks
+    @Published var copiedStrokes: [PKStroke] = []
 
     // External folder storage state (iCloud Drive / Files)
     @Published var isUsingExternalFolder: Bool = false
@@ -47,6 +60,7 @@ final class LibraryStore: ObservableObject {
     private var rootDirectory: URL
     private var activeSecurityScopedURL: URL? = nil
     private let bookmarkDefaultsKey = "tc.externalFolderBookmark"
+    private let paletteDefaultsKey = "tc.paletteColors12"
 
     private var drawingsDirectory: URL {
         rootDirectory.appendingPathComponent("drawings", isDirectory: true)
@@ -76,24 +90,38 @@ final class LibraryStore: ObservableObject {
         selectInitialNotebookIfNeeded()
     }
 
+    // MARK: - 12 Customizable Palette Colors
+
+    func updatePaletteColor(at index: Int, color: UIColor) {
+        guard paletteColors.indices.contains(index) else { return }
+        paletteColors[index] = CodableRGBA(uiColor: color)
+        activeColor = color
+    }
+
+    func resetPaletteColors() {
+        paletteColors = CodableRGBA.defaultTwelve
+        activeColor = paletteColors[0].uiColor
+    }
+
+    private func savePaletteColors() {
+        if let data = try? JSONEncoder().encode(paletteColors) {
+            UserDefaults.standard.set(data, forKey: paletteDefaultsKey)
+        }
+    }
+
     // MARK: - External Folder (iCloud Drive / Files) Storage
 
     private func restoreExternalFolderBookmarkIfAvailable() {
-        guard let data = UserDefaults.standard.data(forKey: bookmarkDefaultsKey) else {
-            return
-        }
+        guard let data = UserDefaults.standard.data(forKey: bookmarkDefaultsKey) else { return }
         var isStale = false
         guard let url = try? URL(
             resolvingBookmarkData: data,
             options: [],
             relativeTo: nil,
             bookmarkDataIsStale: &isStale
-        ) else {
-            return
-        }
-        guard url.startAccessingSecurityScopedResource() else {
-            return
-        }
+        ) else { return }
+        guard url.startAccessingSecurityScopedResource() else { return }
+
         activeSecurityScopedURL = url
         rootDirectory = url
         isUsingExternalFolder = true
@@ -108,9 +136,6 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    /// Connects a user-selected iCloud Drive / Files folder as the persistent notes library.
-    /// If the folder already has a TeachCanvas library (`index.json`), loads it directly (zero data loss on updates!).
-    /// Otherwise, copies the current library into the new folder seamlessly.
     @discardableResult
     func connectExternalFolder(_ url: URL) -> Bool {
         guard url.startAccessingSecurityScopedResource() else {
@@ -132,7 +157,6 @@ final class LibraryStore: ObservableObject {
         let targetIndex = url.appendingPathComponent("index.json")
         let targetAlreadyHasLibrary = fileManager.fileExists(atPath: targetIndex.path)
 
-        // Stop accessing any previous external folder before switching
         if let prevScoped = activeSecurityScopedURL, prevScoped != url {
             prevScoped.stopAccessingSecurityScopedResource()
         }
@@ -146,7 +170,6 @@ final class LibraryStore: ObservableObject {
         ensureDirectories()
 
         if targetAlreadyHasLibrary {
-            // Load existing library from iCloud Drive / Files (app update or second iPad!)
             clearCaches()
             folders = []
             notebooks = []
@@ -154,12 +177,13 @@ final class LibraryStore: ObservableObject {
             selectedNotebookID = notebooks.first?.id
             selectedFolderID = notebooks.first?.folderID
             selectedPageID = notebooks.first?.pages.first?.id
+            drawingRevision += 1
             storageStatusMessage = "Loaded existing notes from \"\(url.lastPathComponent)\""
         } else if previousRoot != url {
-            // Migrate existing notes into the newly linked folder
             migrateFiles(from: previousRoot, to: url)
             saveIndex()
             clearCaches()
+            drawingRevision += 1
             storageStatusMessage = "Moved notes to \"\(url.lastPathComponent)\""
         } else {
             storageStatusMessage = "Connected to \"\(url.lastPathComponent)\""
@@ -167,7 +191,6 @@ final class LibraryStore: ObservableObject {
         return true
     }
 
-    /// Reloads index and clears caches so changes synced via iCloud Drive from another iPad appear immediately.
     func reloadFromDisk() {
         let prevNotebookID = selectedNotebookID
         let prevPageID = selectedPageID
@@ -190,7 +213,7 @@ final class LibraryStore: ObservableObject {
             selectedFolderID = notebooks.first?.folderID
             selectedPageID = notebooks.first?.pages.first?.id
         }
-        objectWillChange.send()
+        drawingRevision += 1
         storageStatusMessage = "Refreshed from \"\(storageLocationName)\""
     }
 
@@ -213,6 +236,7 @@ final class LibraryStore: ObservableObject {
         selectedNotebookID = notebooks.first?.id
         selectedFolderID = notebooks.first?.folderID
         selectedPageID = notebooks.first?.pages.first?.id
+        drawingRevision += 1
         storageStatusMessage = "Switched to local storage (iCloud folder kept untouched)"
     }
 
@@ -223,8 +247,7 @@ final class LibraryStore: ObservableObject {
     }
 
     private func migrateFiles(from sourceRoot: URL, to destRoot: URL) {
-        let subdirs = ["drawings", "assets"]
-        for sub in subdirs {
+        for sub in ["drawings", "assets"] {
             let srcDir = sourceRoot.appendingPathComponent(sub, isDirectory: true)
             let dstDir = destRoot.appendingPathComponent(sub, isDirectory: true)
             try? fileManager.createDirectory(at: dstDir, withIntermediateDirectories: true)
@@ -252,6 +275,16 @@ final class LibraryStore: ObservableObject {
         if UserDefaults.standard.object(forKey: "tc.useObjectEraser") != nil {
             self.useObjectEraser = UserDefaults.standard.bool(forKey: "tc.useObjectEraser")
         }
+        if let rawPen = UserDefaults.standard.string(forKey: "tc.penStyle"),
+           let style = PenStyle(rawValue: rawPen) {
+            self.penStyle = style
+        }
+        if let data = UserDefaults.standard.data(forKey: paletteDefaultsKey),
+           let decoded = try? JSONDecoder().decode([CodableRGBA].self, from: data),
+           decoded.count == 12 {
+            self.paletteColors = decoded
+            self.activeColor = decoded[0].uiColor
+        }
     }
 
     private func ensureDirectories() {
@@ -270,7 +303,7 @@ final class LibraryStore: ObservableObject {
     }
 
     func saveIndex() {
-        let index = LibraryIndex(schemaVersion: 1, folders: folders, notebooks: notebooks)
+        let index = LibraryIndex(schemaVersion: 2, folders: folders, notebooks: notebooks)
         if let data = try? JSONEncoder().encode(index) {
             try? data.write(to: indexFileURL, options: [.atomic])
         }
@@ -281,12 +314,13 @@ final class LibraryStore: ObservableObject {
         let calcFolder = FolderItem(name: "Calculus 101", parentID: termFolder.id)
         let physicsFolder = FolderItem(name: "Physics 202", parentID: termFolder.id)
 
-        let page1 = PageItem(template: .dotted, canvasPreset: .landscapeSlide)
-        let page2 = PageItem(template: .chalkboard, canvasPreset: .landscapeSlide)
+        let page1 = PageItem(paperColor: .white, paperPattern: .dotted, canvasPreset: .landscapeSlide)
+        let page2 = PageItem(paperColor: .dark, paperPattern: .dotted, canvasPreset: .landscapeSlide)
         let sampleNotebook = NotebookItem(
             title: "Week 4 - Integration",
             folderID: calcFolder.id,
-            defaultTemplate: .dotted,
+            defaultPaperColor: .white,
+            defaultPaperPattern: .dotted,
             defaultCanvasPreset: .landscapeSlide,
             pages: [page1, page2]
         )
@@ -334,30 +368,28 @@ final class LibraryStore: ObservableObject {
         selectedFolderID = notebook.folderID
         selectedPageID = notebook.pages.first?.id
         selectedPlacedImageID = nil
+        selectedTextBoxID = nil
     }
 
     func selectPage(_ pageID: UUID) {
         selectedPageID = pageID
         selectedPlacedImageID = nil
+        selectedTextBoxID = nil
     }
 
     func goToPreviousPage() {
         guard let nb = currentNotebook else { return }
         let idx = currentPageIndex
-        if idx > 0 {
-            selectPage(nb.pages[idx - 1].id)
-        }
+        if idx > 0 { selectPage(nb.pages[idx - 1].id) }
     }
 
     func goToNextPage() {
         guard let nb = currentNotebook else { return }
         let idx = currentPageIndex
-        if idx + 1 < nb.pages.count {
-            selectPage(nb.pages[idx + 1].id)
-        }
+        if idx + 1 < nb.pages.count { selectPage(nb.pages[idx + 1].id) }
     }
 
-    // MARK: - Recursive Folder Operations (Subfolders Supported)
+    // MARK: - Recursive Folder Operations
 
     func subfolders(of parentID: UUID?) -> [FolderItem] {
         folders
@@ -421,9 +453,7 @@ final class LibraryStore: ObservableObject {
             guard let fid = nb.folderID else { return false }
             return idsToDelete.contains(fid)
         }
-        for nb in notebooksToDelete {
-            cleanupFiles(for: nb)
-        }
+        for nb in notebooksToDelete { cleanupFiles(for: nb) }
         notebooks.removeAll { nb in
             guard let fid = nb.folderID else { return false }
             return idsToDelete.contains(fid)
@@ -446,15 +476,17 @@ final class LibraryStore: ObservableObject {
     func createNotebook(
         title: String,
         folderID: UUID?,
-        template: PageTemplate = .dotted,
+        paperColor: PaperColor = .white,
+        paperPattern: PaperPattern = .dotted,
         preset: CanvasSizePreset = .landscapeSlide
     ) -> NotebookItem {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        let firstPage = PageItem(template: template, canvasPreset: preset)
+        let firstPage = PageItem(paperColor: paperColor, paperPattern: paperPattern, canvasPreset: preset)
         let notebook = NotebookItem(
             title: trimmed.isEmpty ? "Untitled Notebook" : trimmed,
             folderID: folderID,
-            defaultTemplate: template,
+            defaultPaperColor: paperColor,
+            defaultPaperPattern: paperPattern,
             defaultCanvasPreset: preset,
             pages: [firstPage]
         )
@@ -502,13 +534,15 @@ final class LibraryStore: ObservableObject {
     @discardableResult
     func addPage(
         to notebookID: UUID,
-        template: PageTemplate? = nil,
+        paperColor: PaperColor? = nil,
+        paperPattern: PaperPattern? = nil,
         preset: CanvasSizePreset? = nil
     ) -> PageItem? {
         guard let idx = notebooks.firstIndex(where: { $0.id == notebookID }) else { return nil }
         let nb = notebooks[idx]
         let newPage = PageItem(
-            template: template ?? nb.defaultTemplate,
+            paperColor: paperColor ?? nb.defaultPaperColor,
+            paperPattern: paperPattern ?? nb.defaultPaperPattern,
             canvasPreset: preset ?? nb.defaultCanvasPreset
         )
         notebooks[idx].pages.append(newPage)
@@ -525,12 +559,13 @@ final class LibraryStore: ObservableObject {
         var copy = source
         copy.id = UUID()
         copy.placedImages = source.placedImages.map { img in
-            var c = img
-            c.id = UUID()
-            return c
+            var c = img; c.id = UUID(); return c
+        }
+        copy.textBoxes = source.textBoxes.map { tb in
+            var c = tb; c.id = UUID(); return c
         }
         let sourceDrawing = loadDrawing(for: source.id)
-        saveDrawing(sourceDrawing, for: copy.id)
+        saveDrawing(sourceDrawing, for: copy.id, bumpRevision: false)
 
         notebooks[nbIdx].pages.insert(copy, at: pIdx + 1)
         notebooks[nbIdx].updatedAt = Date()
@@ -565,19 +600,30 @@ final class LibraryStore: ObservableObject {
         saveIndex()
     }
 
-    func updateCurrentPageTemplate(_ template: PageTemplate) {
+    func updateCurrentPagePaperColor(_ color: PaperColor) {
         guard let nbID = selectedNotebookID,
               let pID = currentPage?.id,
               let nbIdx = notebooks.firstIndex(where: { $0.id == nbID }),
               let pIdx = notebooks[nbIdx].pages.firstIndex(where: { $0.id == pID }) else { return }
-        notebooks[nbIdx].pages[pIdx].template = template
-        notebooks[nbIdx].defaultTemplate = template
+        notebooks[nbIdx].pages[pIdx].paperColor = color
+        notebooks[nbIdx].defaultPaperColor = color
         notebooks[nbIdx].updatedAt = Date()
-        if template == .chalkboard && activeColor == InkPaletteColor.presets[0].uiColor {
-            activeColor = InkPaletteColor.presets.last?.uiColor ?? .white
-        } else if template != .chalkboard && activeColor == InkPaletteColor.presets.last?.uiColor {
-            activeColor = InkPaletteColor.presets[0].uiColor
+        if color.isDark, let white = paletteColors.last?.uiColor {
+            activeColor = white
+        } else if !color.isDark, let black = paletteColors.first?.uiColor {
+            activeColor = black
         }
+        saveIndex()
+    }
+
+    func updateCurrentPagePaperPattern(_ pattern: PaperPattern) {
+        guard let nbID = selectedNotebookID,
+              let pID = currentPage?.id,
+              let nbIdx = notebooks.firstIndex(where: { $0.id == nbID }),
+              let pIdx = notebooks[nbIdx].pages.firstIndex(where: { $0.id == pID }) else { return }
+        notebooks[nbIdx].pages[pIdx].paperPattern = pattern
+        notebooks[nbIdx].defaultPaperPattern = pattern
+        notebooks[nbIdx].updatedAt = Date()
         saveIndex()
     }
 
@@ -590,6 +636,62 @@ final class LibraryStore: ObservableObject {
         notebooks[nbIdx].pages[pIdx].customWidth = nil
         notebooks[nbIdx].pages[pIdx].customHeight = nil
         notebooks[nbIdx].defaultCanvasPreset = preset
+        notebooks[nbIdx].updatedAt = Date()
+        saveIndex()
+    }
+
+    // MARK: - TextBox CRUD
+
+    @discardableResult
+    func addTextBox(at pagePoint: CGPoint) -> TextBoxItem? {
+        guard let nbID = selectedNotebookID,
+              let pID = currentPage?.id,
+              let nbIdx = notebooks.firstIndex(where: { $0.id == nbID }),
+              let pIdx = notebooks[nbIdx].pages.firstIndex(where: { $0.id == pID }) else { return nil }
+        let pageSize = notebooks[nbIdx].pages[pIdx].pageSize
+        let boxW: CGFloat = 340
+        let boxH: CGFloat = 96
+        let clampedX = max(20, min(pagePoint.x - boxW * 0.25, pageSize.width - boxW - 20))
+        let clampedY = max(20, min(pagePoint.y - boxH * 0.25, pageSize.height - boxH - 20))
+
+        let defaultTextColor: CodableRGBA = notebooks[nbIdx].pages[pIdx].paperColor.isDark
+            ? CodableRGBA(r: 0.97, g: 0.98, b: 0.99)
+            : CodableRGBA(uiColor: activeColor)
+
+        let item = TextBoxItem(
+            text: "",
+            x: clampedX,
+            y: clampedY,
+            width: boxW,
+            height: boxH,
+            fontSize: 26,
+            color: defaultTextColor
+        )
+        notebooks[nbIdx].pages[pIdx].textBoxes.append(item)
+        notebooks[nbIdx].updatedAt = Date()
+        selectedTextBoxID = item.id
+        saveIndex()
+        return item
+    }
+
+    func updateTextBox(_ updated: TextBoxItem) {
+        guard let nbID = selectedNotebookID,
+              let pID = currentPage?.id,
+              let nbIdx = notebooks.firstIndex(where: { $0.id == nbID }),
+              let pIdx = notebooks[nbIdx].pages.firstIndex(where: { $0.id == pID }),
+              let tbIdx = notebooks[nbIdx].pages[pIdx].textBoxes.firstIndex(where: { $0.id == updated.id }) else { return }
+        notebooks[nbIdx].pages[pIdx].textBoxes[tbIdx] = updated
+        notebooks[nbIdx].updatedAt = Date()
+        saveIndex()
+    }
+
+    func deleteTextBox(id: UUID) {
+        guard let nbID = selectedNotebookID,
+              let pID = currentPage?.id,
+              let nbIdx = notebooks.firstIndex(where: { $0.id == nbID }),
+              let pIdx = notebooks[nbIdx].pages.firstIndex(where: { $0.id == pID }) else { return }
+        notebooks[nbIdx].pages[pIdx].textBoxes.removeAll { $0.id == id }
+        if selectedTextBoxID == id { selectedTextBoxID = nil }
         notebooks[nbIdx].updatedAt = Date()
         saveIndex()
     }
@@ -615,7 +717,7 @@ final class LibraryStore: ObservableObject {
         return empty
     }
 
-    func saveDrawing(_ drawing: PKDrawing, for pageID: UUID) {
+    func saveDrawing(_ drawing: PKDrawing, for pageID: UUID, bumpRevision: Bool = false) {
         drawingCache[pageID] = drawing
         let data = drawing.dataRepresentation()
         let url = drawingURL(for: pageID)
@@ -626,12 +728,14 @@ final class LibraryStore: ObservableObject {
            let idx = notebooks.firstIndex(where: { $0.id == nbID }) {
             notebooks[idx].updatedAt = Date()
         }
+        if bumpRevision {
+            drawingRevision += 1
+        }
     }
 
     func clearCurrentPageInk() {
         guard let pID = currentPage?.id else { return }
-        saveDrawing(PKDrawing(), for: pID)
-        objectWillChange.send()
+        saveDrawing(PKDrawing(), for: pID, bumpRevision: true)
     }
 
     // MARK: - PDF & Image Assets
@@ -641,9 +745,7 @@ final class LibraryStore: ObservableObject {
     }
 
     func loadAssetImage(named filename: String) -> UIImage? {
-        if let cached = imageCache[filename] {
-            return cached
-        }
+        if let cached = imageCache[filename] { return cached }
         let url = assetURL(for: filename)
         guard let data = try? Data(contentsOf: url),
               let image = UIImage(data: data) else { return nil }
@@ -652,9 +754,7 @@ final class LibraryStore: ObservableObject {
     }
 
     func loadPDFDocument(named filename: String) -> PDFDocument? {
-        if let cached = pdfDocCache[filename] {
-            return cached
-        }
+        if let cached = pdfDocCache[filename] { return cached }
         let url = assetURL(for: filename)
         guard let doc = PDFDocument(url: url) else { return nil }
         pdfDocCache[filename] = doc
@@ -664,22 +764,14 @@ final class LibraryStore: ObservableObject {
     @discardableResult
     func importPDF(from sourceURL: URL, appendToCurrentNotebook: Bool) -> Bool {
         let accessed = sourceURL.startAccessingSecurityScopedResource()
-        defer {
-            if accessed { sourceURL.stopAccessingSecurityScopedResource() }
-        }
+        defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
         guard let data = try? Data(contentsOf: sourceURL),
               let pdfDoc = PDFDocument(data: data),
-              pdfDoc.pageCount > 0 else {
-            return false
-        }
+              pdfDoc.pageCount > 0 else { return false }
 
         let filename = "pdf_\(UUID().uuidString).pdf"
         let destURL = assetURL(for: filename)
-        do {
-            try data.write(to: destURL, options: [.atomic])
-        } catch {
-            return false
-        }
+        do { try data.write(to: destURL, options: [.atomic]) } catch { return false }
         pdfDocCache[filename] = pdfDoc
 
         var importedPages: [PageItem] = []
@@ -696,7 +788,8 @@ final class LibraryStore: ObservableObject {
                 }
             }
             importedPages.append(PageItem(
-                template: .blank,
+                paperColor: .white,
+                paperPattern: .blank,
                 canvasPreset: .landscapeSlide,
                 customWidth: width,
                 customHeight: height,
@@ -716,7 +809,8 @@ final class LibraryStore: ObservableObject {
             let notebook = NotebookItem(
                 title: title.isEmpty ? "Imported PDF" : title,
                 folderID: selectedFolderID,
-                defaultTemplate: .blank,
+                defaultPaperColor: .white,
+                defaultPaperPattern: .blank,
                 defaultCanvasPreset: .landscapeSlide,
                 pages: importedPages
             )
@@ -776,33 +870,54 @@ final class LibraryStore: ObservableObject {
               let nbIdx = notebooks.firstIndex(where: { $0.id == nbID }),
               let pIdx = notebooks[nbIdx].pages.firstIndex(where: { $0.id == pID }) else { return }
         notebooks[nbIdx].pages[pIdx].placedImages.removeAll { $0.id == id }
-        if selectedPlacedImageID == id {
-            selectedPlacedImageID = nil
-        }
+        if selectedPlacedImageID == id { selectedPlacedImageID = nil }
         notebooks[nbIdx].updatedAt = Date()
         saveIndex()
     }
 
-    // MARK: - PencilKit Active Tool Construction
+    // MARK: - PencilKit Active Tool Construction (Ball / Fountain / Brush / Highlighter / Eraser)
 
     func currentPKTool() -> PKTool {
         switch activeTool {
-        case .pen:
-            return PKInkingTool(.pen, color: activeColor, width: penWidth)
-        case .marker:
-            return PKInkingTool(.marker, color: activeColor, width: markerWidth)
+        case .pen, .shape:
+            return makePenTool(style: penStyle, color: activeColor, width: penWidth)
         case .highlighter:
             return PKInkingTool(.marker, color: activeColor.withAlphaComponent(0.32), width: highlighterWidth)
         case .eraser:
-            return PKEraserTool(useObjectEraser ? .vector : .bitmap)
-        case .lassoInk:
-            return PKLassoTool()
-        case .laserPointer, .lassoShare, .moveImages:
-            return PKInkingTool(.pen, color: activeColor, width: penWidth)
+            if useObjectEraser {
+                return PKEraserTool(.vector)
+            } else {
+                if #available(iOS 16.4, *) {
+                    return PKEraserTool(.bitmap, width: eraserWidth)
+                } else {
+                    return PKEraserTool(.bitmap)
+                }
+            }
+        case .lasso, .textBox, .laserPointer, .moveImages:
+            return makePenTool(style: penStyle, color: activeColor, width: penWidth)
         }
     }
 
-    // MARK: - 1-Tap Notebook Backup Export & Import (for AirDrop / iCloud Drive between iPads)
+    private func makePenTool(style: PenStyle, color: UIColor, width: CGFloat) -> PKInkingTool {
+        switch style {
+        case .ballPen:
+            if #available(iOS 17.0, *) {
+                return PKInkingTool(.monoline, color: color, width: width)
+            } else {
+                return PKInkingTool(.pen, color: color, width: width)
+            }
+        case .fountainPen:
+            if #available(iOS 17.0, *) {
+                return PKInkingTool(.fountainPen, color: color, width: width)
+            } else {
+                return PKInkingTool(.pen, color: color, width: width)
+            }
+        case .brushPen:
+            return PKInkingTool(.marker, color: color, width: max(width * 1.4, 4.0))
+        }
+    }
+
+    // MARK: - 1-Tap Notebook Backup Export & Import
 
     func exportNotebookBackup(notebookID: UUID) -> URL? {
         guard let notebook = notebooks.first(where: { $0.id == notebookID }) else { return nil }
@@ -825,7 +940,7 @@ final class LibraryStore: ObservableObject {
         }
 
         let bundle = NotebookBackupBundle(
-            formatVersion: 1,
+            formatVersion: 2,
             appVersion: AppMeta.version,
             notebook: notebook,
             drawingsBase64: drawingsMap,
@@ -848,15 +963,12 @@ final class LibraryStore: ObservableObject {
     @discardableResult
     func importNotebookBackup(from sourceURL: URL) -> NotebookItem? {
         let accessed = sourceURL.startAccessingSecurityScopedResource()
-        defer {
-            if accessed { sourceURL.stopAccessingSecurityScopedResource() }
-        }
+        defer { if accessed { sourceURL.stopAccessingSecurityScopedResource() } }
         guard let data = try? Data(contentsOf: sourceURL),
               let bundle = try? JSONDecoder().decode(NotebookBackupBundle.self, from: data) else {
             return nil
         }
 
-        // Write assets with fresh names to avoid collisions
         var assetRenameMap: [String: String] = [:]
         for (oldName, b64) in bundle.assetsBase64 {
             guard let assetData = Data(base64Encoded: b64) else { continue }
@@ -879,17 +991,17 @@ final class LibraryStore: ObservableObject {
                 newPage.pdfFilename = mapped
             }
             newPage.placedImages = oldPage.placedImages.map { img in
-                var copy = img
-                copy.id = UUID()
-                if let mapped = assetRenameMap[img.filename] {
-                    copy.filename = mapped
-                }
+                var copy = img; copy.id = UUID()
+                if let mapped = assetRenameMap[img.filename] { copy.filename = mapped }
                 return copy
+            }
+            newPage.textBoxes = oldPage.textBoxes.map { tb in
+                var copy = tb; copy.id = UUID(); return copy
             }
             if let b64 = bundle.drawingsBase64[oldPage.id.uuidString],
                let raw = Data(base64Encoded: b64),
                let drawing = try? PKDrawing(data: raw) {
-                saveDrawing(drawing, for: newPage.id)
+                saveDrawing(drawing, for: newPage.id, bumpRevision: false)
             }
             newPages.append(newPage)
         }
@@ -901,4 +1013,4 @@ final class LibraryStore: ObservableObject {
     }
 }
 
-// EOF: LibraryStore.swift (TeachCanvas v1.0.0)
+// EOF: LibraryStore.swift (TeachCanvas v1.2.0)

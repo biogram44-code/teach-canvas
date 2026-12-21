@@ -2,30 +2,44 @@ import UIKit
 import PDFKit
 import PencilKit
 
-/// Renders paper templates, PDF pages, placed images, and PKDrawing ink consistently
-/// for both the live canvas and PDF/PNG/Lasso exports.
+/// Renders paper backgrounds (Color x Pattern), PDF pages, placed images, text boxes,
+/// and PKDrawing ink consistently for both the live canvas and PDF/PNG/Lasso exports.
 enum PageRenderer {
 
-    static func drawTemplate(_ template: PageTemplate, in rect: CGRect, context: CGContext) {
+    static func drawPaper(color: PaperColor, pattern: PaperPattern, in rect: CGRect, context: CGContext) {
         context.saveGState()
         defer { context.restoreGState() }
 
-        // Background fill
-        if template == .chalkboard {
-            UIColor(red: 0.12, green: 0.14, blue: 0.18, alpha: 1.0).setFill()
-        } else {
-            UIColor.white.setFill()
-        }
+        color.uiColor.setFill()
         context.fill(rect)
 
-        switch template {
+        let lineColor: UIColor
+        let dotColor: UIColor
+        let marginColor: UIColor
+
+        switch color {
+        case .white:
+            lineColor = UIColor(red: 0.85, green: 0.88, blue: 0.93, alpha: 1.0)
+            dotColor = UIColor(red: 0.74, green: 0.78, blue: 0.83, alpha: 0.95)
+            marginColor = UIColor(red: 0.94, green: 0.72, blue: 0.74, alpha: 0.85)
+        case .cream:
+            lineColor = UIColor(red: 0.85, green: 0.80, blue: 0.68, alpha: 0.85)
+            dotColor = UIColor(red: 0.74, green: 0.68, blue: 0.55, alpha: 0.90)
+            marginColor = UIColor(red: 0.88, green: 0.58, blue: 0.54, alpha: 0.75)
+        case .dark:
+            lineColor = UIColor(white: 1.0, alpha: 0.13)
+            dotColor = UIColor(white: 1.0, alpha: 0.18)
+            marginColor = UIColor(red: 0.95, green: 0.45, blue: 0.45, alpha: 0.35)
+        }
+
+        switch pattern {
         case .blank:
             break
 
         case .lined:
             let spacing: CGFloat = 44
             let topMargin: CGFloat = 72
-            context.setStrokeColor(UIColor(red: 0.84, green: 0.88, blue: 0.94, alpha: 1.0).cgColor)
+            context.setStrokeColor(lineColor.cgColor)
             context.setLineWidth(1.0)
             var y = topMargin
             while y < rect.maxY - 24 {
@@ -35,8 +49,7 @@ enum PageRenderer {
             }
             context.strokePath()
 
-            // Subtle vertical margin rule
-            context.setStrokeColor(UIColor(red: 0.94, green: 0.72, blue: 0.74, alpha: 0.85).cgColor)
+            context.setStrokeColor(marginColor.cgColor)
             context.setLineWidth(1.2)
             let marginX: CGFloat = 88
             context.move(to: CGPoint(x: marginX, y: rect.minY))
@@ -45,7 +58,7 @@ enum PageRenderer {
 
         case .grid:
             let spacing: CGFloat = 36
-            context.setStrokeColor(UIColor(red: 0.88, green: 0.90, blue: 0.93, alpha: 1.0).cgColor)
+            context.setStrokeColor(lineColor.cgColor)
             context.setLineWidth(0.85)
             var x: CGFloat = spacing
             while x < rect.maxX {
@@ -63,25 +76,12 @@ enum PageRenderer {
 
         case .dotted:
             let spacing: CGFloat = 36
-            context.setFillColor(UIColor(red: 0.76, green: 0.79, blue: 0.84, alpha: 0.9).cgColor)
+            context.setFillColor(dotColor.cgColor)
             var y: CGFloat = spacing
             while y < rect.maxY {
                 var x: CGFloat = spacing
                 while x < rect.maxX {
                     context.fillEllipse(in: CGRect(x: x - 1.3, y: y - 1.3, width: 2.6, height: 2.6))
-                    x += spacing
-                }
-                y += spacing
-            }
-
-        case .chalkboard:
-            let spacing: CGFloat = 40
-            context.setFillColor(UIColor(white: 1.0, alpha: 0.14).cgColor)
-            var y: CGFloat = spacing
-            while y < rect.maxY {
-                var x: CGFloat = spacing
-                while x < rect.maxX {
-                    context.fillEllipse(in: CGRect(x: x - 1.1, y: y - 1.1, width: 2.2, height: 2.2))
                     x += spacing
                 }
                 y += spacing
@@ -107,11 +107,24 @@ enum PageRenderer {
         let offsetX = rect.minX + (rect.width - drawWidth) / 2
         let offsetY = rect.minY + (rect.height - drawHeight) / 2
 
-        // Flip coordinate system for PDFKit drawing
         context.translateBy(x: offsetX, y: offsetY + drawHeight)
         context.scaleBy(x: scale, y: -scale)
         context.translateBy(x: -mediaBox.minX, y: -mediaBox.minY)
         pdfPage.draw(with: .mediaBox, to: context)
+    }
+
+    static func drawTextBoxes(_ boxes: [TextBoxItem]) {
+        for box in boxes where !box.text.isEmpty {
+            let paragraph = NSMutableParagraphStyle()
+            paragraph.lineBreakMode = .byWordWrapping
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: box.fontSize, weight: .regular),
+                .foregroundColor: box.color.uiColor,
+                .paragraphStyle: paragraph
+            ]
+            let insetRect = box.frame.insetBy(dx: 8, dy: 6)
+            (box.text as NSString).draw(in: insetRect, withAttributes: attrs)
+        }
     }
 
     @MainActor
@@ -148,7 +161,7 @@ enum PageRenderer {
            let pdfPage = doc.page(at: pdfIdx) {
             drawPDFPage(pdfPage, in: rect, context: context)
         } else {
-            drawTemplate(page.template, in: rect, context: context)
+            drawPaper(color: page.paperColor, pattern: page.paperPattern, in: rect, context: context)
         }
 
         // Draw placed images
@@ -158,8 +171,11 @@ enum PageRenderer {
             }
         }
 
+        // Draw text boxes
+        drawTextBoxes(page.textBoxes)
+
         // Draw PencilKit ink on top with matching userInterfaceStyle
-        let style: UIUserInterfaceStyle = page.template.isDark ? .dark : .light
+        let style: UIUserInterfaceStyle = page.paperColor.isDark ? .dark : .light
         let trait = UITraitCollection(userInterfaceStyle: style)
         var inkImage: UIImage?
         trait.performAsCurrent {
@@ -169,10 +185,13 @@ enum PageRenderer {
     }
 }
 
-/// Lightweight UIView backing the paper template or imported PDF page inside the zoomable canvas.
+/// Lightweight UIView backing the paper background or imported PDF page inside the zoomable canvas.
 final class PageBackgroundUIView: UIView {
-    var template: PageTemplate = .dotted {
-        didSet { if oldValue != template { setNeedsDisplay() } }
+    var paperColor: PaperColor = .white {
+        didSet { if oldValue != paperColor { setNeedsDisplay() } }
+    }
+    var paperPattern: PaperPattern = .dotted {
+        didSet { if oldValue != paperPattern { setNeedsDisplay() } }
     }
     var pdfPage: PDFPage? = nil {
         didSet { if oldValue !== pdfPage { setNeedsDisplay() } }
@@ -193,9 +212,9 @@ final class PageBackgroundUIView: UIView {
         if let pdfPage = pdfPage {
             PageRenderer.drawPDFPage(pdfPage, in: bounds, context: ctx)
         } else {
-            PageRenderer.drawTemplate(template, in: bounds, context: ctx)
+            PageRenderer.drawPaper(color: paperColor, pattern: paperPattern, in: bounds, context: ctx)
         }
     }
 }
 
-// EOF: TemplateBackgroundView.swift (TeachCanvas v1.0.0)
+// EOF: TemplateBackgroundView.swift (TeachCanvas v1.2.0)

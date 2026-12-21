@@ -2,8 +2,8 @@ import SwiftUI
 
 public enum AppMeta {
     public static let name = "TeachCanvas"
-    public static let version = "1.1.0"
-    public static let displayVersion = "v1.1.0"
+    public static let version = "1.2.0"
+    public static let displayVersion = "v1.2.0"
 }
 
 @main
@@ -18,4 +18,4 @@ struct TeachCanvasApp: App {
     }
 }
 
-// EOF: TeachCanvasApp.swift (TeachCanvas v1.1.0)
+// EOF: TeachCanvasApp.swift (TeachCanvas v1.2.0)

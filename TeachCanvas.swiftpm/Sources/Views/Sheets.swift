@@ -64,7 +64,8 @@ struct CreateNotebookSheet: View {
 
     @State private var title: String = ""
     @State private var selectedFolderID: UUID?
-    @State private var template: PageTemplate = .dotted
+    @State private var paperColor: PaperColor = .white
+    @State private var paperPattern: PaperPattern = .dotted
     @State private var preset: CanvasSizePreset = .landscapeSlide
 
     init(initialFolderID: UUID?) {
@@ -87,10 +88,16 @@ struct CreateNotebookSheet: View {
                     }
                 }
 
-                Section("Paper Style") {
-                    Picker("Template", selection: $template) {
-                        ForEach(PageTemplate.allCases) { tpl in
-                            Label(tpl.title, systemImage: tpl.systemImage).tag(tpl)
+                Section("Paper Background") {
+                    Picker("Paper Color", selection: $paperColor) {
+                        ForEach(PaperColor.allCases) { col in
+                            Text(col.title).tag(col)
+                        }
+                    }
+
+                    Picker("Paper Pattern", selection: $paperPattern) {
+                        ForEach(PaperPattern.allCases) { pat in
+                            Label(pat.title, systemImage: pat.systemImage).tag(pat)
                         }
                     }
 
@@ -111,7 +118,8 @@ struct CreateNotebookSheet: View {
                         store.createNotebook(
                             title: title,
                             folderID: selectedFolderID,
-                            template: template,
+                            paperColor: paperColor,
+                            paperPattern: paperPattern,
                             preset: preset
                         )
                         dismiss()

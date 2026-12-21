@@ -52,14 +52,26 @@ final class CanvasController: ObservableObject {
         scrollView.contentInset = UIEdgeInsets(top: offsetY, left: offsetX, bottom: offsetY, right: offsetX)
     }
 
-    /// Converts points in the SwiftUI overlay coordinate space (matching scrollView bounds)
-    /// into page-local coordinates (0...pageSize.width, 0...pageSize.height).
+    func convertOverlayPointToPage(_ point: CGPoint) -> CGPoint {
+        guard let scrollView = scrollView,
+              let container = pageContainerView else { return point }
+        return scrollView.convert(point, to: container)
+    }
+
     func convertOverlayPointsToPage(_ points: [CGPoint]) -> [CGPoint] {
         guard let scrollView = scrollView,
               let container = pageContainerView else { return points }
-        return points.map { pt in
-            scrollView.convert(pt, to: container)
-        }
+        return points.map { scrollView.convert($0, to: container) }
+    }
+
+    func convertPageRectToOverlay(_ rect: CGRect) -> CGRect {
+        guard let scrollView = scrollView,
+              let container = pageContainerView else { return rect }
+        return container.convert(rect, to: scrollView)
+    }
+
+    var currentZoomScale: CGFloat {
+        scrollView?.zoomScale ?? 1.0
     }
 }
 
@@ -83,7 +95,7 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.showsVerticalScrollIndicator = false
         scrollView.backgroundColor = isPresentationMode
-            ? (page.template.isDark ? UIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0) : UIColor.black)
+            ? (page.paperColor.isDark ? UIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0) : UIColor.black)
             : UIColor.systemGroupedBackground
 
         let container = UIView(frame: CGRect(origin: .zero, size: page.pageSize))
@@ -102,6 +114,11 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
         imagesLayer.backgroundColor = .clear
         container.addSubview(imagesLayer)
 
+        let textBoxesLayer = UIView(frame: container.bounds)
+        textBoxesLayer.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        textBoxesLayer.backgroundColor = .clear
+        container.addSubview(textBoxesLayer)
+
         let canvasView = PKCanvasView(frame: container.bounds)
         canvasView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         canvasView.isScrollEnabled = false
@@ -110,6 +127,11 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
         canvasView.delegate = context.coordinator
         container.addSubview(canvasView)
 
+        // Tap gesture on textBoxesLayer to create a new TextBox anywhere on the page
+        let tapToAddText = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTextLayerTap(_:)))
+        tapToAddText.cancelsTouchesInView = false
+        textBoxesLayer.addGestureRecognizer(tapToAddText)
+
         scrollView.addSubview(container)
         scrollView.contentSize = page.pageSize
 
@@ -117,6 +139,7 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
         context.coordinator.containerView = container
         context.coordinator.backgroundView = bgView
         context.coordinator.imagesLayer = imagesLayer
+        context.coordinator.textBoxesLayer = textBoxesLayer
         context.coordinator.canvasView = canvasView
 
         controller.scrollView = scrollView
@@ -131,7 +154,7 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
         context.coordinator.store = store
         context.coordinator.controller = controller
         scrollView.backgroundColor = isPresentationMode
-            ? (page.template.isDark ? UIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0) : UIColor.black)
+            ? (page.paperColor.isDark ? UIColor(red: 0.08, green: 0.09, blue: 0.12, alpha: 1.0) : UIColor.black)
             : UIColor.systemGroupedBackground
         context.coordinator.applyState(page: page, isPresentationMode: isPresentationMode, forceFit: false)
     }
@@ -147,13 +170,16 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
         weak var containerView: UIView?
         weak var backgroundView: PageBackgroundUIView?
         weak var imagesLayer: UIView?
+        weak var textBoxesLayer: UIView?
         weak var canvasView: PKCanvasView?
 
         private var loadedPageID: UUID?
         private var loadedPageSize: CGSize = .zero
+        private var appliedDrawingRevision: Int = -1
         private var isUpdatingProgrammatically = false
         private let toolPicker = PKToolPicker()
         private var imageViewsByID: [UUID: PlacedImageHandleView] = [:]
+        private var textBoxViewsByID: [UUID: TextBoxHandleView] = [:]
 
         init(store: LibraryStore, controller: CanvasController) {
             self.store = store
@@ -168,15 +194,18 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
 
             let pageChanged = (loadedPageID != page.id)
             let sizeChanged = (loadedPageSize != page.pageSize)
+            let revisionChanged = (appliedDrawingRevision != store.drawingRevision)
 
             if pageChanged || sizeChanged {
                 loadedPageID = page.id
                 loadedPageSize = page.pageSize
+                appliedDrawingRevision = store.drawingRevision
 
                 scrollView.setZoomScale(1.0, animated: false)
                 container.frame = CGRect(origin: .zero, size: page.pageSize)
                 bgView.frame = container.bounds
                 imagesLayer?.frame = container.bounds
+                textBoxesLayer?.frame = container.bounds
                 canvasView.frame = container.bounds
                 scrollView.contentSize = page.pageSize
 
@@ -188,14 +217,24 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
                 DispatchQueue.main.async { [weak self] in
                     self?.fitPageToViewport(animated: false)
                 }
-            } else if forceFit {
-                DispatchQueue.main.async { [weak self] in
-                    self?.fitPageToViewport(animated: false)
+            } else {
+                if revisionChanged {
+                    appliedDrawingRevision = store.drawingRevision
+                    isUpdatingProgrammatically = true
+                    canvasView.drawing = store.loadDrawing(for: page.id)
+                    isUpdatingProgrammatically = false
+                    controller.refreshUndoState()
+                }
+                if forceFit {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.fitPageToViewport(animated: false)
+                    }
                 }
             }
 
-            // Update template & PDF background
-            bgView.template = page.template
+            // Update Paper Color x Pattern & PDF background
+            bgView.paperColor = page.paperColor
+            bgView.paperPattern = page.paperPattern
             if let pdfName = page.pdfFilename,
                let pdfIdx = page.pdfPageIndex,
                let doc = store.loadPDFDocument(named: pdfName) {
@@ -204,12 +243,13 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
                 bgView.pdfPage = nil
             }
 
-            // Match PencilKit ink contrast to chalkboard vs light paper
-            canvasView.overrideUserInterfaceStyle = page.template.isDark ? .dark : .light
+            // Match PencilKit ink contrast to dark vs light/cream paper
+            canvasView.overrideUserInterfaceStyle = page.paperColor.isDark ? .dark : .light
             canvasView.drawingPolicy = store.pencilOnly ? .pencilOnly : .anyInput
 
-            // Sync placed images
+            // Sync placed images & text boxes
             syncPlacedImages(page: page, isPresentationMode: isPresentationMode)
+            syncTextBoxes(page: page, isPresentationMode: isPresentationMode)
 
             // Determine if PencilKit should accept ink right now
             let allowDrawing: Bool
@@ -232,6 +272,23 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
                 toolPicker.removeObserver(canvasView)
                 if allowDrawing {
                     canvasView.tool = store.currentPKTool()
+                }
+            }
+        }
+
+        @objc func handleTextLayerTap(_ gesture: UITapGestureRecognizer) {
+            guard store.activeTool == .textBox,
+                  let layer = textBoxesLayer else { return }
+            let location = gesture.location(in: layer)
+            // Ignore taps that hit an existing text box
+            for (_, tbView) in textBoxViewsByID {
+                if tbView.frame.insetBy(dx: -12, dy: -12).contains(location) {
+                    return
+                }
+            }
+            if let created = store.addTextBox(at: location) {
+                DispatchQueue.main.async { [weak self] in
+                    self?.textBoxViewsByID[created.id]?.focusEditor()
                 }
             }
         }
@@ -284,6 +341,36 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
             }
         }
 
+        private func syncTextBoxes(page: PageItem, isPresentationMode: Bool) {
+            guard let layer = textBoxesLayer else { return }
+            let isTextMode = (!isPresentationMode && store.activeTool == .textBox)
+            layer.isUserInteractionEnabled = isTextMode
+
+            let currentIDs = Set(page.textBoxes.map(\.id))
+            for (id, view) in textBoxViewsByID where !currentIDs.contains(id) {
+                view.removeFromSuperview()
+                textBoxViewsByID.removeValue(forKey: id)
+            }
+
+            for item in page.textBoxes {
+                let view: TextBoxHandleView
+                if let existing = textBoxViewsByID[item.id] {
+                    view = existing
+                } else {
+                    view = TextBoxHandleView(item: item)
+                    view.onUpdate = { [weak self] updated in
+                        self?.store.updateTextBox(updated)
+                    }
+                    view.onDelete = { [weak self] id in
+                        self?.store.deleteTextBox(id: id)
+                    }
+                    layer.addSubview(view)
+                    textBoxViewsByID[item.id] = view
+                }
+                view.apply(item: item, editable: isTextMode)
+            }
+        }
+
         // MARK: - UIScrollViewDelegate
 
         func viewForZooming(in scrollView: UIScrollView) -> UIView? {
@@ -297,7 +384,6 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
         }
 
         func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) {
-            // Keep vector template & ink razor-sharp after zooming in
             let renderScale = min(UIScreen.main.scale * max(scale, 1.0), 6.0)
             backgroundView?.contentScaleFactor = renderScale
             backgroundView?.setNeedsDisplay()
@@ -307,7 +393,19 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
 
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
             guard !isUpdatingProgrammatically, let pageID = loadedPageID else { return }
-            store.saveDrawing(canvasView.drawing, for: pageID)
+
+            // Zero-lag post-stroke Shape Snap when Shape tool is active
+            if store.activeTool == .shape,
+               let snapped = ShapeSnapRecognizer.snapLastStrokeIfApplicable(in: canvasView.drawing) {
+                isUpdatingProgrammatically = true
+                canvasView.drawing = snapped
+                isUpdatingProgrammatically = false
+                store.saveDrawing(snapped, for: pageID, bumpRevision: false)
+                controller.refreshUndoState()
+                return
+            }
+
+            store.saveDrawing(canvasView.drawing, for: pageID, bumpRevision: false)
             controller.refreshUndoState()
         }
     }
@@ -360,11 +458,8 @@ final class PlacedImageHandleView: UIView {
         deleteButton.addTarget(self, action: #selector(handleDelete), for: .touchUpInside)
         addSubview(deleteButton)
 
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(handleDrag(_:)))
-        addGestureRecognizer(pan)
-
-        let resizePan = UIPanGestureRecognizer(target: self, action: #selector(handleResize(_:)))
-        resizeHandle.addGestureRecognizer(resizePan)
+        addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleDrag(_:))))
+        resizeHandle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleResize(_:))))
     }
 
     override func layoutSubviews() {
@@ -383,9 +478,7 @@ final class PlacedImageHandleView: UIView {
         isUserInteractionEnabled = editable
     }
 
-    @objc private func handleDelete() {
-        onDelete?(item.id)
-    }
+    @objc private func handleDelete() { onDelete?(item.id) }
 
     @objc private func handleDrag(_ gesture: UIPanGestureRecognizer) {
         guard let parent = superview else { return }
@@ -416,4 +509,156 @@ final class PlacedImageHandleView: UIView {
     }
 }
 
-// EOF: PencilCanvasContainer.swift (TeachCanvas v1.0.0)
+/// Interactive TextBox view that lives inside the zoomable page container (pixel-locked to canvas).
+final class TextBoxHandleView: UIView, UITextViewDelegate {
+    private let textView = UITextView()
+    private let borderLayer = CAShapeLayer()
+    private let resizeHandle = UIView()
+    private let deleteButton = UIButton(type: .system)
+    private let smallerFontButton = UIButton(type: .system)
+    private let largerFontButton = UIButton(type: .system)
+
+    private var item: TextBoxItem
+    var onUpdate: ((TextBoxItem) -> Void)?
+    var onDelete: ((UUID) -> Void)?
+
+    init(item: TextBoxItem) {
+        self.item = item
+        super.init(frame: item.frame)
+        setupUI()
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    private func setupUI() {
+        backgroundColor = .clear
+
+        textView.backgroundColor = .clear
+        textView.delegate = self
+        textView.isScrollEnabled = false
+        textView.textContainerInset = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
+        addSubview(textView)
+
+        borderLayer.strokeColor = UIColor.systemIndigo.cgColor
+        borderLayer.fillColor = UIColor.clear.cgColor
+        borderLayer.lineWidth = 1.8
+        borderLayer.lineDashPattern = [5, 4]
+        layer.addSublayer(borderLayer)
+
+        resizeHandle.backgroundColor = .systemIndigo
+        resizeHandle.layer.cornerRadius = 11
+        resizeHandle.layer.borderColor = UIColor.white.cgColor
+        resizeHandle.layer.borderWidth = 2
+        addSubview(resizeHandle)
+
+        deleteButton.setImage(UIImage(systemName: "xmark.circle.fill"), for: .normal)
+        deleteButton.tintColor = .systemRed
+        deleteButton.backgroundColor = .white
+        deleteButton.layer.cornerRadius = 13
+        deleteButton.addTarget(self, action: #selector(handleDelete), for: .touchUpInside)
+        addSubview(deleteButton)
+
+        smallerFontButton.setTitle("A-", for: .normal)
+        smallerFontButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+        smallerFontButton.backgroundColor = UIColor.secondarySystemBackground
+        smallerFontButton.layer.cornerRadius = 10
+        smallerFontButton.addTarget(self, action: #selector(decreaseFont), for: .touchUpInside)
+        addSubview(smallerFontButton)
+
+        largerFontButton.setTitle("A+", for: .normal)
+        largerFontButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .bold)
+        largerFontButton.backgroundColor = UIColor.secondarySystemBackground
+        largerFontButton.layer.cornerRadius = 10
+        largerFontButton.addTarget(self, action: #selector(increaseFont), for: .touchUpInside)
+        addSubview(largerFontButton)
+
+        addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleDrag(_:))))
+        resizeHandle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleResize(_:))))
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        textView.frame = bounds
+        borderLayer.path = UIBezierPath(roundedRect: bounds, cornerRadius: 6).cgPath
+        resizeHandle.frame = CGRect(x: bounds.maxX - 22, y: bounds.maxY - 22, width: 22, height: 22)
+        deleteButton.frame = CGRect(x: -10, y: -10, width: 26, height: 26)
+        smallerFontButton.frame = CGRect(x: bounds.maxX - 66, y: -12, width: 28, height: 22)
+        largerFontButton.frame = CGRect(x: bounds.maxX - 32, y: -12, width: 28, height: 22)
+    }
+
+    func focusEditor() {
+        textView.becomeFirstResponder()
+    }
+
+    func apply(item: TextBoxItem, editable: Bool) {
+        self.item = item
+        if !textView.isFirstResponder {
+            self.frame = item.frame
+            if textView.text != item.text {
+                textView.text = item.text
+            }
+        }
+        textView.font = UIFont.systemFont(ofSize: item.fontSize, weight: .regular)
+        textView.textColor = item.color.uiColor
+        textView.isEditable = editable
+        textView.isSelectable = editable
+
+        borderLayer.isHidden = !editable
+        resizeHandle.isHidden = !editable
+        deleteButton.isHidden = !editable
+        smallerFontButton.isHidden = !editable
+        largerFontButton.isHidden = !editable
+        isUserInteractionEnabled = editable
+    }
+
+    func textViewDidChange(_ textView: UITextView) {
+        item.text = textView.text
+        onUpdate?(item)
+    }
+
+    @objc private func handleDelete() { onDelete?(item.id) }
+
+    @objc private func decreaseFont() {
+        item.fontSize = max(12, item.fontSize - 3)
+        textView.font = UIFont.systemFont(ofSize: item.fontSize, weight: .regular)
+        onUpdate?(item)
+    }
+
+    @objc private func increaseFont() {
+        item.fontSize = min(72, item.fontSize + 3)
+        textView.font = UIFont.systemFont(ofSize: item.fontSize, weight: .regular)
+        onUpdate?(item)
+    }
+
+    @objc private func handleDrag(_ gesture: UIPanGestureRecognizer) {
+        guard let parent = superview else { return }
+        let delta = gesture.translation(in: parent)
+        gesture.setTranslation(.zero, in: parent)
+        var next = frame
+        next.origin.x += delta.x
+        next.origin.y += delta.y
+        frame = next
+        if gesture.state == .ended || gesture.state == .cancelled {
+            item.frame = frame
+            onUpdate?(item)
+        }
+    }
+
+    @objc private func handleResize(_ gesture: UIPanGestureRecognizer) {
+        guard let parent = superview else { return }
+        let delta = gesture.translation(in: parent)
+        gesture.setTranslation(.zero, in: parent)
+        var next = frame
+        next.size.width = max(120, next.size.width + delta.x)
+        next.size.height = max(48, next.size.height + delta.y)
+        frame = next
+        if gesture.state == .ended || gesture.state == .cancelled {
+            item.frame = frame
+            onUpdate?(item)
+        }
+    }
+}
+
+// EOF: PencilCanvasContainer.swift (TeachCanvas v1.2.0)

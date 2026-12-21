@@ -1,9 +1,68 @@
 import Foundation
 import SwiftUI
+import UIKit
 import PencilKit
 
-// MARK: - Paper & Canvas Presets
+// MARK: - Paper Color & Pattern (Goodnotes-style Independent Selection)
 
+enum PaperColor: String, Codable, CaseIterable, Identifiable {
+    case white
+    case cream
+    case dark
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .white: return "White"
+        case .cream: return "Yellowish"
+        case .dark: return "Dark"
+        }
+    }
+
+    var isDark: Bool {
+        self == .dark
+    }
+
+    var uiColor: UIColor {
+        switch self {
+        case .white: return UIColor.white
+        case .cream: return UIColor(red: 0.99, green: 0.965, blue: 0.89, alpha: 1.0)
+        case .dark: return UIColor(red: 0.12, green: 0.14, blue: 0.18, alpha: 1.0)
+        }
+    }
+
+    var swiftUIColor: Color { Color(uiColor: uiColor) }
+}
+
+enum PaperPattern: String, Codable, CaseIterable, Identifiable {
+    case blank
+    case lined
+    case dotted
+    case grid
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .blank: return "Empty"
+        case .lined: return "Lined"
+        case .dotted: return "Dotted"
+        case .grid: return "Grid"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .blank: return "doc"
+        case .lined: return "line.3.horizontal"
+        case .dotted: return "circle.grid.3x3"
+        case .grid: return "squareshape.split.3x3"
+        }
+    }
+}
+
+/// Legacy v1.0/v1.1 template enum kept for backwards-compatible JSON decoding.
 enum PageTemplate: String, Codable, CaseIterable, Identifiable {
     case blank
     case lined
@@ -13,28 +72,18 @@ enum PageTemplate: String, Codable, CaseIterable, Identifiable {
 
     var id: String { rawValue }
 
-    var title: String {
-        switch self {
-        case .blank: return "Blank"
-        case .lined: return "Lined"
-        case .grid: return "Grid"
-        case .dotted: return "Dotted"
-        case .chalkboard: return "Chalkboard"
-        }
+    var mappedColor: PaperColor {
+        self == .chalkboard ? .dark : .white
     }
 
-    var systemImage: String {
+    var mappedPattern: PaperPattern {
         switch self {
-        case .blank: return "doc"
-        case .lined: return "line.3.horizontal"
-        case .grid: return "squareshape.split.3x3"
-        case .dotted: return "circle.grid.3x3"
-        case .chalkboard: return "rectangle.inset.filled"
+        case .blank: return .blank
+        case .lined: return .lined
+        case .grid: return .grid
+        case .dotted: return .dotted
+        case .chalkboard: return .dotted
         }
-    }
-
-    var isDark: Bool {
-        self == .chalkboard
     }
 }
 
@@ -62,7 +111,7 @@ enum CanvasSizePreset: String, Codable, CaseIterable, Identifiable {
     }
 }
 
-// MARK: - Toolbar Position & Tools
+// MARK: - Toolbar Position, Pen Styles & Tools
 
 enum ToolbarPosition: String, Codable, CaseIterable, Identifiable {
     case top
@@ -98,14 +147,38 @@ enum ToolbarPosition: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum PenStyle: String, Codable, CaseIterable, Identifiable {
+    case ballPen
+    case fountainPen
+    case brushPen
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .ballPen: return "Ball Pen"
+        case .fountainPen: return "Fountain Pen"
+        case .brushPen: return "Brush Pen"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .ballPen: return "pencil.tip"
+        case .fountainPen: return "pencil.and.outline"
+        case .brushPen: return "paintbrush.pointed"
+        }
+    }
+}
+
 enum CanvasToolKind: String, CaseIterable, Identifiable {
     case pen
-    case marker
     case highlighter
+    case shape
     case eraser
-    case lassoInk
+    case lasso
+    case textBox
     case laserPointer
-    case lassoShare
     case moveImages
 
     var id: String { rawValue }
@@ -113,12 +186,12 @@ enum CanvasToolKind: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .pen: return "Pen"
-        case .marker: return "Marker"
         case .highlighter: return "Highlighter"
+        case .shape: return "Shapes"
         case .eraser: return "Eraser"
-        case .lassoInk: return "Lasso"
+        case .lasso: return "Lasso"
+        case .textBox: return "Text Box"
         case .laserPointer: return "Laser"
-        case .lassoShare: return "Snap & Share"
         case .moveImages: return "Arrange Images"
         }
     }
@@ -126,41 +199,71 @@ enum CanvasToolKind: String, CaseIterable, Identifiable {
     var systemImage: String {
         switch self {
         case .pen: return "pencil.tip"
-        case .marker: return "highlighter"
-        case .highlighter: return "scribble.variable"
+        case .highlighter: return "highlighter"
+        case .shape: return "square.on.circle"
         case .eraser: return "eraser"
-        case .lassoInk: return "lasso"
+        case .lasso: return "lasso"
+        case .textBox: return "textbox"
         case .laserPointer: return "dot.radiowaves.left.and.right"
-        case .lassoShare: return "crop"
         case .moveImages: return "photo.on.rectangle.angled"
         }
     }
 
     var usesPencilKit: Bool {
         switch self {
-        case .pen, .marker, .highlighter, .eraser, .lassoInk:
+        case .pen, .highlighter, .shape, .eraser:
             return true
-        case .laserPointer, .lassoShare, .moveImages:
+        case .lasso, .textBox, .laserPointer, .moveImages:
             return false
         }
     }
 }
 
-struct InkPaletteColor: Identifiable, Equatable {
-    let id: String
-    let name: String
-    let uiColor: UIColor
+// MARK: - 12 Customizable Palette Colors
 
-    var swiftUIColor: Color { Color(uiColor: uiColor) }
+struct CodableRGBA: Codable, Equatable, Hashable {
+    var r: CGFloat
+    var g: CGFloat
+    var b: CGFloat
+    var a: CGFloat = 1.0
 
-    static let presets: [InkPaletteColor] = [
-        InkPaletteColor(id: "black", name: "Black", uiColor: UIColor(red: 0.09, green: 0.10, blue: 0.13, alpha: 1.0)),
-        InkPaletteColor(id: "navy", name: "Navy", uiColor: UIColor(red: 0.11, green: 0.24, blue: 0.55, alpha: 1.0)),
-        InkPaletteColor(id: "blue", name: "Blue", uiColor: UIColor(red: 0.14, green: 0.45, blue: 0.92, alpha: 1.0)),
-        InkPaletteColor(id: "red", name: "Red", uiColor: UIColor(red: 0.86, green: 0.21, blue: 0.24, alpha: 1.0)),
-        InkPaletteColor(id: "green", name: "Green", uiColor: UIColor(red: 0.13, green: 0.58, blue: 0.34, alpha: 1.0)),
-        InkPaletteColor(id: "amber", name: "Amber", uiColor: UIColor(red: 0.94, green: 0.65, blue: 0.11, alpha: 1.0)),
-        InkPaletteColor(id: "white", name: "Chalk White", uiColor: UIColor(red: 0.97, green: 0.98, blue: 0.99, alpha: 1.0))
+    var uiColor: UIColor {
+        UIColor(red: r, green: g, blue: b, alpha: a)
+    }
+
+    var swiftUIColor: Color {
+        Color(uiColor: uiColor)
+    }
+
+    init(r: CGFloat, g: CGFloat, b: CGFloat, a: CGFloat = 1.0) {
+        self.r = r
+        self.g = g
+        self.b = b
+        self.a = a
+    }
+
+    init(uiColor: UIColor) {
+        var rr: CGFloat = 0, gg: CGFloat = 0, bb: CGFloat = 0, aa: CGFloat = 1
+        if uiColor.getRed(&rr, green: &gg, blue: &bb, alpha: &aa) {
+            self.r = rr; self.g = gg; self.b = bb; self.a = aa
+        } else {
+            self.r = 0.1; self.g = 0.1; self.b = 0.12; self.a = 1
+        }
+    }
+
+    static let defaultTwelve: [CodableRGBA] = [
+        CodableRGBA(r: 0.09, g: 0.10, b: 0.13), // 1. Black
+        CodableRGBA(r: 0.11, g: 0.24, b: 0.55), // 2. Navy
+        CodableRGBA(r: 0.14, g: 0.45, b: 0.92), // 3. Royal Blue
+        CodableRGBA(r: 0.06, g: 0.65, b: 0.91), // 4. Sky Blue
+        CodableRGBA(r: 0.86, g: 0.18, b: 0.22), // 5. Crimson Red
+        CodableRGBA(r: 0.95, g: 0.45, b: 0.13), // 6. Orange
+        CodableRGBA(r: 0.13, g: 0.58, b: 0.34), // 7. Forest Green
+        CodableRGBA(r: 0.08, g: 0.72, b: 0.65), // 8. Teal
+        CodableRGBA(r: 0.55, g: 0.27, b: 0.88), // 9. Purple
+        CodableRGBA(r: 0.86, g: 0.22, b: 0.62), // 10. Magenta
+        CodableRGBA(r: 0.96, g: 0.77, b: 0.12), // 11. Highlighter Yellow
+        CodableRGBA(r: 0.97, g: 0.98, b: 0.99)  // 12. Chalk White
     ]
 }
 
@@ -193,15 +296,38 @@ struct PlacedImageItem: Identifiable, Codable, Hashable {
     }
 }
 
+struct TextBoxItem: Identifiable, Codable, Hashable {
+    var id: UUID = UUID()
+    var text: String = ""
+    var x: CGFloat
+    var y: CGFloat
+    var width: CGFloat = 320
+    var height: CGFloat = 90
+    var fontSize: CGFloat = 24
+    var color: CodableRGBA = CodableRGBA.defaultTwelve[0]
+
+    var frame: CGRect {
+        get { CGRect(x: x, y: y, width: width, height: height) }
+        set {
+            x = newValue.origin.x
+            y = newValue.origin.y
+            width = max(120, newValue.size.width)
+            height = max(48, newValue.size.height)
+        }
+    }
+}
+
 struct PageItem: Identifiable, Codable, Hashable {
     var id: UUID = UUID()
-    var template: PageTemplate = .dotted
+    var paperColor: PaperColor = .white
+    var paperPattern: PaperPattern = .dotted
     var canvasPreset: CanvasSizePreset = .landscapeSlide
     var customWidth: CGFloat? = nil
     var customHeight: CGFloat? = nil
     var pdfFilename: String? = nil
     var pdfPageIndex: Int? = nil
     var placedImages: [PlacedImageItem] = []
+    var textBoxes: [TextBoxItem] = []
 
     var pageSize: CGSize {
         if let w = customWidth, let h = customHeight, w > 100, h > 100 {
@@ -209,31 +335,161 @@ struct PageItem: Identifiable, Codable, Hashable {
         }
         return canvasPreset.size
     }
+
+    init(
+        id: UUID = UUID(),
+        paperColor: PaperColor = .white,
+        paperPattern: PaperPattern = .dotted,
+        canvasPreset: CanvasSizePreset = .landscapeSlide,
+        customWidth: CGFloat? = nil,
+        customHeight: CGFloat? = nil,
+        pdfFilename: String? = nil,
+        pdfPageIndex: Int? = nil,
+        placedImages: [PlacedImageItem] = [],
+        textBoxes: [TextBoxItem] = []
+    ) {
+        self.id = id
+        self.paperColor = paperColor
+        self.paperPattern = paperPattern
+        self.canvasPreset = canvasPreset
+        self.customWidth = customWidth
+        self.customHeight = customHeight
+        self.pdfFilename = pdfFilename
+        self.pdfPageIndex = pdfPageIndex
+        self.placedImages = placedImages
+        self.textBoxes = textBoxes
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, paperColor, paperPattern, template, canvasPreset
+        case customWidth, customHeight, pdfFilename, pdfPageIndex
+        case placedImages, textBoxes
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        if let color = try c.decodeIfPresent(PaperColor.self, forKey: .paperColor),
+           let pattern = try c.decodeIfPresent(PaperPattern.self, forKey: .paperPattern) {
+            paperColor = color
+            paperPattern = pattern
+        } else if let legacy = try c.decodeIfPresent(PageTemplate.self, forKey: .template) {
+            paperColor = legacy.mappedColor
+            paperPattern = legacy.mappedPattern
+        } else {
+            paperColor = .white
+            paperPattern = .dotted
+        }
+        canvasPreset = try c.decodeIfPresent(CanvasSizePreset.self, forKey: .canvasPreset) ?? .landscapeSlide
+        customWidth = try c.decodeIfPresent(CGFloat.self, forKey: .customWidth)
+        customHeight = try c.decodeIfPresent(CGFloat.self, forKey: .customHeight)
+        pdfFilename = try c.decodeIfPresent(String.self, forKey: .pdfFilename)
+        pdfPageIndex = try c.decodeIfPresent(Int.self, forKey: .pdfPageIndex)
+        placedImages = try c.decodeIfPresent([PlacedImageItem].self, forKey: .placedImages) ?? []
+        textBoxes = try c.decodeIfPresent([TextBoxItem].self, forKey: .textBoxes) ?? []
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(paperColor, forKey: .paperColor)
+        try c.encode(paperPattern, forKey: .paperPattern)
+        try c.encode(canvasPreset, forKey: .canvasPreset)
+        try c.encodeIfPresent(customWidth, forKey: .customWidth)
+        try c.encodeIfPresent(customHeight, forKey: .customHeight)
+        try c.encodeIfPresent(pdfFilename, forKey: .pdfFilename)
+        try c.encodeIfPresent(pdfPageIndex, forKey: .pdfPageIndex)
+        try c.encode(placedImages, forKey: .placedImages)
+        try c.encode(textBoxes, forKey: .textBoxes)
+    }
 }
 
 struct NotebookItem: Identifiable, Codable, Hashable {
     var id: UUID = UUID()
     var title: String
     var folderID: UUID? = nil
-    var defaultTemplate: PageTemplate = .dotted
+    var defaultPaperColor: PaperColor = .white
+    var defaultPaperPattern: PaperPattern = .dotted
     var defaultCanvasPreset: CanvasSizePreset = .landscapeSlide
     var pages: [PageItem] = [PageItem()]
     var createdAt: Date = Date()
     var updatedAt: Date = Date()
+
+    init(
+        id: UUID = UUID(),
+        title: String,
+        folderID: UUID? = nil,
+        defaultPaperColor: PaperColor = .white,
+        defaultPaperPattern: PaperPattern = .dotted,
+        defaultCanvasPreset: CanvasSizePreset = .landscapeSlide,
+        pages: [PageItem] = [PageItem()],
+        createdAt: Date = Date(),
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.title = title
+        self.folderID = folderID
+        self.defaultPaperColor = defaultPaperColor
+        self.defaultPaperPattern = defaultPaperPattern
+        self.defaultCanvasPreset = defaultCanvasPreset
+        self.pages = pages
+        self.createdAt = createdAt
+        self.updatedAt = updatedAt
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, folderID, defaultPaperColor, defaultPaperPattern, defaultTemplate
+        case defaultCanvasPreset, pages, createdAt, updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? "Untitled Notebook"
+        folderID = try c.decodeIfPresent(UUID.self, forKey: .folderID)
+        if let col = try c.decodeIfPresent(PaperColor.self, forKey: .defaultPaperColor),
+           let pat = try c.decodeIfPresent(PaperPattern.self, forKey: .defaultPaperPattern) {
+            defaultPaperColor = col
+            defaultPaperPattern = pat
+        } else if let legacy = try c.decodeIfPresent(PageTemplate.self, forKey: .defaultTemplate) {
+            defaultPaperColor = legacy.mappedColor
+            defaultPaperPattern = legacy.mappedPattern
+        } else {
+            defaultPaperColor = .white
+            defaultPaperPattern = .dotted
+        }
+        defaultCanvasPreset = try c.decodeIfPresent(CanvasSizePreset.self, forKey: .defaultCanvasPreset) ?? .landscapeSlide
+        pages = try c.decodeIfPresent([PageItem].self, forKey: .pages) ?? [PageItem()]
+        createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt) ?? Date()
+        updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? Date()
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(title, forKey: .title)
+        try c.encodeIfPresent(folderID, forKey: .folderID)
+        try c.encode(defaultPaperColor, forKey: .defaultPaperColor)
+        try c.encode(defaultPaperPattern, forKey: .defaultPaperPattern)
+        try c.encode(defaultCanvasPreset, forKey: .defaultCanvasPreset)
+        try c.encode(pages, forKey: .pages)
+        try c.encode(createdAt, forKey: .createdAt)
+        try c.encode(updatedAt, forKey: .updatedAt)
+    }
 }
 
 struct LibraryIndex: Codable {
-    var schemaVersion: Int = 1
+    var schemaVersion: Int = 2
     var folders: [FolderItem] = []
     var notebooks: [NotebookItem] = []
 }
 
 struct NotebookBackupBundle: Codable {
-    var formatVersion: Int = 1
+    var formatVersion: Int = 2
     var appVersion: String = AppMeta.version
     var notebook: NotebookItem
-    var drawingsBase64: [String: String] // pageID.uuidString -> PKDrawing data base64
-    var assetsBase64: [String: String]   // filename -> asset data base64
+    var drawingsBase64: [String: String]
+    var assetsBase64: [String: String]
 }
 
-// EOF: Models.swift (TeachCanvas v1.0.0)
+// EOF: Models.swift (TeachCanvas v1.2.0)
