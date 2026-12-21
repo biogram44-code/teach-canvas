@@ -2,6 +2,11 @@ import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
 
+struct ScreenshotPreviewItem: Identifiable {
+    let id = UUID()
+    let image: UIImage
+}
+
 struct WorkspaceView: View {
     @EnvironmentObject var store: LibraryStore
     @StateObject private var controller = CanvasController()
@@ -9,7 +14,9 @@ struct WorkspaceView: View {
     @Binding var sharePayload: SharePayload?
     @Binding var showPresentation: Bool
     @Binding var showCreateNotebook: Bool
+    @Binding var showSettings: Bool
 
+    @State private var showPagesSidebar: Bool = false
     @State private var showPaperPopover: Bool = false
     @State private var showPDFImporter: Bool = false
     @State private var appendPDFToCurrent: Bool = false
@@ -18,16 +25,25 @@ struct WorkspaceView: View {
     @State private var selectedPhotoItem: PhotosPickerItem? = nil
     @State private var showClearPageAlert: Bool = false
     @State private var statusBanner: String? = nil
+    @State private var screenshotPreview: ScreenshotPreviewItem? = nil
 
     var body: some View {
         Group {
             if let notebook = store.currentNotebook, let page = store.currentPage {
                 VStack(spacing: 0) {
+                    // Goodnotes-style Multi-Notebook Tab Bar
+                    notebookTabBar
+
                     if store.toolbarPosition == .top {
                         DrawingToolbarView(store: store, controller: controller, selectedPhotoItem: $selectedPhotoItem)
                     }
 
                     HStack(spacing: 0) {
+                        if showPagesSidebar {
+                            PagesSidebarView(notebook: notebook)
+                                .transition(.move(edge: .leading))
+                        }
+
                         if store.toolbarPosition == .left {
                             DrawingToolbarView(store: store, controller: controller, selectedPhotoItem: $selectedPhotoItem)
                         }
@@ -44,6 +60,26 @@ struct WorkspaceView: View {
                     }
                 }
                 .toolbar {
+                    ToolbarItemGroup(placement: .navigationBarLeading) {
+                        Button {
+                            store.goBackToLibrary()
+                        } label: {
+                            Label("Library", systemImage: "chevron.left")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                        .help("Back to Folders & Notebooks")
+
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.2)) {
+                                showPagesSidebar.toggle()
+                            }
+                        } label: {
+                            Image(systemName: showPagesSidebar ? "sidebar.left" : "rectangle.grid.1x2")
+                                .foregroundColor(showPagesSidebar ? .indigo : .primary)
+                        }
+                        .help("Toggle Pages Sidebar")
+                    }
+
                     ToolbarItem(placement: .principal) {
                         breadcrumbTitle(notebook: notebook)
                     }
@@ -71,7 +107,7 @@ struct WorkspaceView: View {
                             .help("Add Page")
                         }
 
-                        // Paper Background Popover (Color x Pattern x Spacing + Canvas Size)
+                        // Paper Background & Spacing Popover
                         Button {
                             showPaperPopover.toggle()
                         } label: {
@@ -112,7 +148,7 @@ struct WorkspaceView: View {
                         }
                         .help("Import PDF, Image File, or Backup")
 
-                        // AirPlay-Ready Presentation Mode
+                        // AirPlay-Ready Presenter Mode
                         Button {
                             showPresentation = true
                         } label: {
@@ -121,7 +157,7 @@ struct WorkspaceView: View {
                         }
                         .help("Presenter Mode (Clean Full-Screen for AirPlay + Laser Pointer)")
 
-                        // Share & Export (AirDrop / WhatsApp / PDF / PNG / Backup)
+                        // Share & Export
                         Menu {
                             Button {
                                 if let url = ExportManager.exportNotebookToPDF(notebook: notebook, store: store) {
@@ -164,6 +200,12 @@ struct WorkspaceView: View {
                             } label: {
                                 Label("Export Editable Backup", systemImage: "externaldrive.badge.icloud")
                             }
+
+                            Button {
+                                showSettings = true
+                            } label: {
+                                Label("Settings", systemImage: "gearshape")
+                            }
                         } label: {
                             Image(systemName: "square.and.arrow.up")
                         }
@@ -173,6 +215,21 @@ struct WorkspaceView: View {
             } else {
                 emptyWorkspaceView
             }
+        }
+        .sheet(item: $screenshotPreview) { item in
+            ScreenshotPreviewSheet(
+                image: item.image,
+                onShare: { img in
+                    screenshotPreview = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                        sharePayload = SharePayload(items: [img])
+                    }
+                },
+                onCopied: {
+                    screenshotPreview = nil
+                    showToast("Screenshot copied to clipboard")
+                }
+            )
         }
         .fileImporter(
             isPresented: $showPDFImporter,
@@ -229,6 +286,66 @@ struct WorkspaceView: View {
         }
     }
 
+    // MARK: - Goodnotes-Style Multi-Notebook Tab Bar
+
+    private var notebookTabBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(store.openNotebooks) { nb in
+                    let isActive = (nb.id == store.selectedNotebookID)
+                    HStack(spacing: 6) {
+                        Button {
+                            store.switchToTab(nb.id)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "doc.text")
+                                    .font(.caption2)
+                                Text(nb.title)
+                                    .font(.caption.weight(isActive ? .semibold : .regular))
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(isActive ? .indigo : .primary)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button {
+                            store.closeNotebookTab(nb.id)
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .bold))
+                                .foregroundColor(.secondary)
+                                .padding(3)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(isActive ? Color.indigo.opacity(0.16) : Color.secondary.opacity(0.10))
+                    )
+                }
+
+                // Quick "+" button to browse Library & open another notebook in a new tab
+                Button {
+                    store.goBackToLibrary()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.caption.weight(.bold))
+                        .foregroundColor(.secondary)
+                        .frame(width: 26, height: 26)
+                        .background(Color.secondary.opacity(0.10), in: RoundedRectangle(cornerRadius: 7))
+                }
+                .buttonStyle(.plain)
+                .help("Open Another Notebook in a New Tab")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+        }
+        .background(.bar)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
     // MARK: - Paper Background & Spacing Popover
 
     private func paperBackgroundPopover(page: PageItem) -> some View {
@@ -246,9 +363,7 @@ struct WorkspaceView: View {
                     get: { page.paperColor },
                     set: { store.updateCurrentPagePaperColor($0) }
                 )) {
-                    ForEach(PaperColor.allCases) { col in
-                        Text(col.title).tag(col)
-                    }
+                    ForEach(PaperColor.allCases) { col in Text(col.title).tag(col) }
                 }
                 .pickerStyle(.segmented)
             }
@@ -261,9 +376,7 @@ struct WorkspaceView: View {
                     get: { page.paperPattern },
                     set: { store.updateCurrentPagePaperPattern($0) }
                 )) {
-                    ForEach(PaperPattern.allCases) { pat in
-                        Text(pat.title).tag(pat)
-                    }
+                    ForEach(PaperPattern.allCases) { pat in Text(pat.title).tag(pat) }
                 }
                 .pickerStyle(.segmented)
             }
@@ -298,9 +411,7 @@ struct WorkspaceView: View {
                     get: { page.canvasPreset },
                     set: { store.updateCurrentPageSize($0) }
                 )) {
-                    ForEach(CanvasSizePreset.allCases) { preset in
-                        Text(preset.title).tag(preset)
-                    }
+                    ForEach(CanvasSizePreset.allCases) { preset in Text(preset.title).tag(preset) }
                 }
                 .pickerStyle(.segmented)
             }
@@ -381,15 +492,13 @@ struct WorkspaceView: View {
                 LaserPointerOverlay()
             } else if store.activeTool == .lasso {
                 GoodnotesLassoOverlay(store: store, controller: controller, page: page) { croppedImage in
-                    sharePayload = SharePayload(items: [croppedImage])
+                    screenshotPreview = ScreenshotPreviewItem(image: croppedImage)
                 }
             }
 
-            // Draw-and-Hold subtle feedback indicator
             if controller.holdShapeIndicatorVisible {
                 HStack(spacing: 6) {
-                    Image(systemName: "sparkles")
-                        .foregroundColor(.indigo)
+                    Image(systemName: "sparkles").foregroundColor(.indigo)
                     Text("Shape locked — lift Pencil to snap")
                         .font(.caption.weight(.semibold))
                 }
@@ -409,11 +518,20 @@ struct WorkspaceView: View {
                 )
             } else if store.activeTool == .textBox {
                 if let activeTB = store.selectedTextBox {
-                    textFormattingBar(for: activeTB)
+                    NativeSwiftUITextBoxEditorCard(
+                        store: store,
+                        box: activeTB,
+                        onDone: {
+                            store.selectedTextBoxID = nil
+                            store.pruneEmptyTextBoxes(except: nil)
+                        }
+                    )
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
                 } else {
                     modeBanner(
                         icon: "textbox",
-                        text: "Tap anywhere on the page to add a text box (supports Bluetooth / Universal Control keyboard)",
+                        text: "Tap anywhere on the page to add a text box (or tap an existing one to edit)",
                         doneTitle: "Done"
                     )
                 }
@@ -438,138 +556,11 @@ struct WorkspaceView: View {
         }
     }
 
-    // MARK: - Floating Text Formatting Bar (Font, Bold, Italic, Underline, Size, Color)
-
-    private func textFormattingBar(for box: TextBoxItem) -> some View {
-        HStack(spacing: 8) {
-            // Font Family Menu
-            Menu {
-                ForEach(TextFontFamily.allCases) { family in
-                    Button {
-                        var updated = box
-                        updated.fontFamily = family
-                        store.updateTextBox(updated)
-                    } label: {
-                        Label(family.title, systemImage: box.fontFamily == family ? "checkmark" : "textformat")
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(box.fontFamily.title)
-                        .font(.caption.weight(.semibold))
-                    Image(systemName: "chevron.down")
-                        .font(.system(size: 9, weight: .bold))
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 5)
-                .background(Color.secondary.opacity(0.14), in: Capsule())
-            }
-            .buttonStyle(.plain)
-
-            Divider().frame(height: 18)
-
-            // Bold / Italic / Underline toggles
-            formatToggleButton(label: "B", active: box.isBold, bold: true, italic: false, underline: false) {
-                var updated = box; updated.isBold.toggle(); store.updateTextBox(updated)
-            }
-            formatToggleButton(label: "I", active: box.isItalic, bold: false, italic: true, underline: false) {
-                var updated = box; updated.isItalic.toggle(); store.updateTextBox(updated)
-            }
-            formatToggleButton(label: "U", active: box.isUnderlined, bold: false, italic: false, underline: true) {
-                var updated = box; updated.isUnderlined.toggle(); store.updateTextBox(updated)
-            }
-
-            Divider().frame(height: 18)
-
-            // Font Size A- / A+
-            Button("A-") {
-                var updated = box
-                updated.fontSize = max(12, updated.fontSize - 3)
-                store.updateTextBox(updated)
-            }
-            .font(.caption.weight(.bold))
-            .buttonStyle(.plain)
-
-            Text("\(Int(box.fontSize))")
-                .font(.caption2.monospacedDigit())
-                .foregroundColor(.secondary)
-
-            Button("A+") {
-                var updated = box
-                updated.fontSize = min(72, updated.fontSize + 3)
-                store.updateTextBox(updated)
-            }
-            .font(.caption.weight(.bold))
-            .buttonStyle(.plain)
-
-            Divider().frame(height: 18)
-
-            // Text Color Picker (12 palette colors)
-            Menu {
-                ForEach(Array(store.paletteColors.enumerated()), id: \.offset) { idx, swatch in
-                    Button {
-                        var updated = box
-                        updated.color = swatch
-                        store.updateTextBox(updated)
-                    } label: {
-                        Label("Color \(idx + 1)", systemImage: "circle.fill")
-                    }
-                }
-            } label: {
-                Circle()
-                    .fill(box.color.swiftUIColor)
-                    .frame(width: 20, height: 20)
-                    .overlay(Circle().stroke(Color.primary.opacity(0.35), lineWidth: 1))
-            }
-
-            Divider().frame(height: 18)
-
-            Button("Done") {
-                controller.dismissKeyboard()
-                store.selectedTextBoxID = nil
-                store.pruneEmptyTextBoxes(except: nil)
-                store.activeTool = .pen
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-        }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .background(.ultraThinMaterial, in: Capsule())
-        .shadow(radius: 6)
-        .padding(.bottom, 16)
-    }
-
-    private func formatToggleButton(
-        label: String,
-        active: Bool,
-        bold: Bool,
-        italic: Bool,
-        underline: Bool,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 14, weight: bold ? .bold : .semibold))
-                .italic(italic)
-                .underline(underline)
-                .frame(width: 28, height: 26)
-                .background(
-                    RoundedRectangle(cornerRadius: 6)
-                        .fill(active ? Color.indigo.opacity(0.22) : Color.clear)
-                )
-                .foregroundColor(active ? .indigo : .primary)
-        }
-        .buttonStyle(.plain)
-    }
-
     private func modeBanner(icon: String, text: String, doneTitle: String) -> some View {
         HStack(spacing: 10) {
             Image(systemName: icon)
-            Text(text)
-                .font(.caption.weight(.medium))
+            Text(text).font(.caption.weight(.medium))
             Button(doneTitle) {
-                controller.dismissKeyboard()
                 store.activeTool = .pen
             }
             .buttonStyle(.borderedProminent)
@@ -602,15 +593,10 @@ struct WorkspaceView: View {
             Image(systemName: "pencil.and.outline")
                 .font(.system(size: 48))
                 .foregroundColor(.indigo.opacity(0.7))
-            Text("Select or Create a Notebook")
+            Text("No Notebook Open")
                 .font(.title3.weight(.semibold))
-            Text("Zero-latency native PencilKit canvas for teaching.")
-                .font(.subheadline)
-                .foregroundColor(.secondary)
-            Button {
-                showCreateNotebook = true
-            } label: {
-                Label("New Notebook", systemImage: "plus")
+            Button("Back to Library") {
+                store.goBackToLibrary()
             }
             .buttonStyle(.borderedProminent)
         }
@@ -627,4 +613,219 @@ struct WorkspaceView: View {
     }
 }
 
-// EOF: WorkspaceView.swift (TeachCanvas v1.2.1)
+/// Native SwiftUI TextBox editor card with @FocusState so the iPad software keyboard,
+/// Bluetooth keyboard, Magic Keyboard, and Apple Universal Control ALWAYS work reliably!
+struct NativeSwiftUITextBoxEditorCard: View {
+    @ObservedObject var store: LibraryStore
+    let box: TextBoxItem
+    let onDone: () -> Void
+
+    @FocusState private var isFocused: Bool
+    @State private var draftText: String
+
+    init(store: LibraryStore, box: TextBoxItem, onDone: @escaping () -> Void) {
+        self.store = store
+        self.box = box
+        self.onDone = onDone
+        _draftText = State(initialValue: box.text)
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            // Formatting Bar (Font, Bold, Italic, Underline, Size, Color, Delete, Done)
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Menu {
+                        ForEach(TextFontFamily.allCases) { family in
+                            Button {
+                                var updated = box; updated.text = draftText; updated.fontFamily = family
+                                store.updateTextBox(updated)
+                            } label: {
+                                Label(family.title, systemImage: box.fontFamily == family ? "checkmark" : "textformat")
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text(box.fontFamily.title).font(.caption.weight(.semibold))
+                            Image(systemName: "chevron.down").font(.system(size: 9, weight: .bold))
+                        }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Color.secondary.opacity(0.14), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+
+                    Divider().frame(height: 18)
+
+                    formatButton("B", active: box.isBold, bold: true, italic: false, underline: false) {
+                        var u = box; u.text = draftText; u.isBold.toggle(); store.updateTextBox(u)
+                    }
+                    formatButton("I", active: box.isItalic, bold: false, italic: true, underline: false) {
+                        var u = box; u.text = draftText; u.isItalic.toggle(); store.updateTextBox(u)
+                    }
+                    formatButton("U", active: box.isUnderlined, bold: false, italic: false, underline: true) {
+                        var u = box; u.text = draftText; u.isUnderlined.toggle(); store.updateTextBox(u)
+                    }
+
+                    Divider().frame(height: 18)
+
+                    Button("A-") {
+                        var u = box; u.text = draftText; u.fontSize = max(12, u.fontSize - 3); store.updateTextBox(u)
+                    }
+                    .font(.caption.weight(.bold))
+                    .buttonStyle(.plain)
+
+                    Text("\(Int(box.fontSize))")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundColor(.secondary)
+
+                    Button("A+") {
+                        var u = box; u.text = draftText; u.fontSize = min(72, u.fontSize + 3); store.updateTextBox(u)
+                    }
+                    .font(.caption.weight(.bold))
+                    .buttonStyle(.plain)
+
+                    Divider().frame(height: 18)
+
+                    ForEach(Array(store.paletteColors.enumerated()), id: \.offset) { _, swatch in
+                        Circle()
+                            .fill(swatch.swiftUIColor)
+                            .frame(width: 18, height: 18)
+                            .overlay(Circle().stroke(Color.primary.opacity(0.25), lineWidth: 1))
+                            .overlay(
+                                Circle()
+                                    .stroke(Color.indigo, lineWidth: box.color == swatch ? 2 : 0)
+                                    .padding(-2)
+                            )
+                            .onTapGesture {
+                                var u = box; u.text = draftText; u.color = swatch; store.updateTextBox(u)
+                            }
+                    }
+
+                    Divider().frame(height: 18)
+
+                    Button(role: .destructive) {
+                        store.deleteTextBox(id: box.id)
+                    } label: {
+                        Image(systemName: "trash").font(.caption)
+                    }
+                    .buttonStyle(.plain)
+
+                    Button("Done") {
+                        isFocused = false
+                        onDone()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                }
+            }
+
+            // Native SwiftUI TextField (multi-line) — guaranteed keyboard popup on iPadOS!
+            TextField("Type your text here…", text: $draftText, axis: .vertical)
+                .lineLimit(1...5)
+                .font(.system(size: 17))
+                .textFieldStyle(.roundedBorder)
+                .focused($isFocused)
+                .onChange(of: draftText) { newValue in
+                    var updated = box
+                    updated.text = newValue
+                    store.updateTextBox(updated)
+                }
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+        .onAppear {
+            draftText = box.text
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                isFocused = true
+            }
+        }
+        .onChange(of: box.id) { _ in
+            draftText = box.text
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                isFocused = true
+            }
+        }
+    }
+
+    private func formatButton(
+        _ label: String,
+        active: Bool,
+        bold: Bool,
+        italic: Bool,
+        underline: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: 14, weight: bold ? .bold : .semibold))
+                .italic(italic)
+                .underline(underline)
+                .frame(width: 28, height: 26)
+                .background(RoundedRectangle(cornerRadius: 6).fill(active ? Color.indigo.opacity(0.22) : Color.clear))
+                .foregroundColor(active ? .indigo : .primary)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+/// Preview sheet shown right after tapping "Screenshot" in Lasso so the user can inspect the image
+/// before sharing via AirDrop / WhatsApp or copying to clipboard.
+struct ScreenshotPreviewSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let image: UIImage
+    let onShare: (UIImage) -> Void
+    let onCopied: () -> Void
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 18) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxHeight: 420)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 12)
+                            .stroke(Color.secondary.opacity(0.25), lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.12), radius: 8, y: 3)
+                    .padding(.horizontal, 20)
+
+                HStack(spacing: 14) {
+                    Button {
+                        UIPasteboard.general.image = image
+                        onCopied()
+                    } label: {
+                        Label("Copy Image", systemImage: "doc.on.doc")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+
+                    Button {
+                        onShare(image)
+                    } label: {
+                        Label("Share (AirDrop / WhatsApp)", systemImage: "square.and.arrow.up")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                }
+                .padding(.horizontal, 20)
+            }
+            .padding(.vertical, 16)
+            .navigationTitle("Screenshot Preview")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { dismiss() }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+// EOF: WorkspaceView.swift (TeachCanvas v1.3.0)

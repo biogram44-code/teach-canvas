@@ -29,10 +29,6 @@ final class CanvasController: ObservableObject {
         canRedo = canvasView?.undoManager?.canRedo ?? false
     }
 
-    func dismissKeyboard() {
-        scrollView?.endEditing(true)
-    }
-
     func zoomToFit() {
         guard let scrollView = scrollView,
               let container = pageContainerView else { return }
@@ -58,22 +54,34 @@ final class CanvasController: ObservableObject {
         scrollView.contentInset = UIEdgeInsets(top: offsetY, left: offsetX, bottom: offsetY, right: offsetX)
     }
 
+    /// Converts a point in the SwiftUI overlay (visual frame of scrollView) to exact page coordinates.
+    /// Accounts for scrollView.bounds.origin (contentOffset / centering inset) so Lasso is 100% pixel-exact!
     func convertOverlayPointToPage(_ point: CGPoint) -> CGPoint {
         guard let scrollView = scrollView,
               let container = pageContainerView else { return point }
-        return scrollView.convert(point, to: container)
+        let inScrollBounds = CGPoint(
+            x: point.x + scrollView.bounds.origin.x,
+            y: point.y + scrollView.bounds.origin.y
+        )
+        return scrollView.convert(inScrollBounds, to: container)
     }
 
     func convertOverlayPointsToPage(_ points: [CGPoint]) -> [CGPoint] {
         guard let scrollView = scrollView,
               let container = pageContainerView else { return points }
-        return points.map { scrollView.convert($0, to: container) }
+        let ox = scrollView.bounds.origin.x
+        let oy = scrollView.bounds.origin.y
+        return points.map { pt in
+            scrollView.convert(CGPoint(x: pt.x + ox, y: pt.y + oy), to: container)
+        }
     }
 
+    /// Converts a page-local rect back into the SwiftUI overlay coordinate space.
     func convertPageRectToOverlay(_ rect: CGRect) -> CGRect {
         guard let scrollView = scrollView,
               let container = pageContainerView else { return rect }
-        return container.convert(rect, to: scrollView)
+        let inScrollBounds = container.convert(rect, to: scrollView)
+        return inScrollBounds.offsetBy(dx: -scrollView.bounds.origin.x, dy: -scrollView.bounds.origin.y)
     }
 
     var currentZoomScale: CGFloat {
@@ -81,11 +89,13 @@ final class CanvasController: ObservableObject {
     }
 }
 
-/// Non-blocking gesture monitor that detects Draw-and-Hold (~0.45s pause at end of a Pen/Highlighter stroke)
-/// without adding any touch delay or latency to normal PencilKit handwriting.
+/// Non-blocking single-touch Draw-and-Hold monitor that strictly ignores 2-finger gestures
+/// so UIScrollView pinch-to-zoom and panning always work smoothly!
 final class StrokeHoldMonitorGestureRecognizer: UIGestureRecognizer {
     var isMonitoringEnabled: Bool = true
-    var pencilOnly: Bool = true
+    var pencilOnly: Bool = true {
+        didSet { updateAllowedTouchTypes() }
+    }
     var onHoldStateChanged: ((Bool) -> Void)?
 
     private(set) var didTriggerHold: Bool = false
@@ -99,6 +109,18 @@ final class StrokeHoldMonitorGestureRecognizer: UIGestureRecognizer {
         cancelsTouchesInView = false
         delaysTouchesBegan = false
         delaysTouchesEnded = false
+        updateAllowedTouchTypes()
+    }
+
+    private func updateAllowedTouchTypes() {
+        if pencilOnly {
+            allowedTouchTypes = [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        } else {
+            allowedTouchTypes = [
+                NSNumber(value: UITouch.TouchType.pencil.rawValue),
+                NSNumber(value: UITouch.TouchType.direct.rawValue)
+            ]
+        }
     }
 
     func consumeTriggeredHold() -> Bool {
@@ -113,15 +135,33 @@ final class StrokeHoldMonitorGestureRecognizer: UIGestureRecognizer {
         didTriggerHold = false
         onHoldStateChanged?(false)
 
-        guard isMonitoringEnabled, let touch = touches.first else { return }
-        if pencilOnly && touch.type != .pencil { return }
+        // Immediately fail on multi-touch (pinch-to-zoom / 2-finger pan) or disabled state
+        if !isMonitoringEnabled || touches.count > 1 || (event.allTouches?.count ?? 1) > 1 {
+            state = .failed
+            return
+        }
+        guard let touch = touches.first else {
+            state = .failed
+            return
+        }
+        if pencilOnly && touch.type != .pencil {
+            state = .failed
+            return
+        }
         lastAnchorPoint = touch.location(in: view)
         scheduleHoldTimer()
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
         super.touchesMoved(touches, with: event)
-        guard isMonitoringEnabled, let touch = touches.first else { return }
+        if !isMonitoringEnabled || (event.allTouches?.count ?? 1) > 1 {
+            cancelTimer()
+            didTriggerHold = false
+            onHoldStateChanged?(false)
+            state = .failed
+            return
+        }
+        guard let touch = touches.first else { return }
         if pencilOnly && touch.type != .pencil { return }
 
         let current = touch.location(in: view)
@@ -140,6 +180,7 @@ final class StrokeHoldMonitorGestureRecognizer: UIGestureRecognizer {
         super.touchesEnded(touches, with: event)
         cancelTimer()
         onHoldStateChanged?(false)
+        state = .failed
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent) {
@@ -147,6 +188,7 @@ final class StrokeHoldMonitorGestureRecognizer: UIGestureRecognizer {
         cancelTimer()
         didTriggerHold = false
         onHoldStateChanged?(false)
+        state = .failed
     }
 
     private func scheduleHoldTimer() {
@@ -215,12 +257,10 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
         canvasView.isScrollEnabled = false
         canvasView.isOpaque = false
         canvasView.backgroundColor = .clear
-        // Literal ink colors always — never invert/shift colors on Dark paper
         canvasView.overrideUserInterfaceStyle = .light
         canvasView.delegate = context.coordinator
         container.addSubview(canvasView)
 
-        // Non-blocking Draw-and-Hold monitor for Pen & Highlighter
         let holdMonitor = StrokeHoldMonitorGestureRecognizer(target: nil, action: nil)
         holdMonitor.delegate = context.coordinator
         holdMonitor.onHoldStateChanged = { [weak controller] active in
@@ -230,7 +270,7 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
         }
         canvasView.addGestureRecognizer(holdMonitor)
 
-        // Tap gesture on textBoxesLayer to create or finish editing TextBoxes
+        // Tap gesture on textBoxesLayer to create or select TextBoxes (edited in native SwiftUI editor)
         let tapToAddText = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.handleTextLayerTap(_:)))
         tapToAddText.cancelsTouchesInView = false
         textBoxesLayer.addGestureRecognizer(tapToAddText)
@@ -284,8 +324,7 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
         private var isUpdatingProgrammatically = false
         private let toolPicker = PKToolPicker()
         private var imageViewsByID: [UUID: PlacedImageHandleView] = [:]
-        private var textBoxViewsByID: [UUID: TextBoxHandleView] = [:]
-        private var pendingFocusTextBoxID: UUID? = nil
+        private var textBoxViewsByID: [UUID: TextBoxDisplayHandleView] = [:]
 
         init(store: LibraryStore, controller: CanvasController) {
             self.store = store
@@ -345,7 +384,7 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
                 }
             }
 
-            // Update Paper Color x Pattern x Spacing & PDF background
+            // Paper Color x Pattern x Spacing & PDF background
             bgView.paperColor = page.paperColor
             bgView.paperPattern = page.paperPattern
             bgView.patternSpacing = page.patternSpacing
@@ -357,11 +396,11 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
                 bgView.pdfPage = nil
             }
 
-            // Literal ink colors ALWAYS (never invert on Dark paper)
+            // Literal ink colors ALWAYS
             canvasView.overrideUserInterfaceStyle = .light
             canvasView.drawingPolicy = store.pencilOnly ? .pencilOnly : .anyInput
 
-            // Configure Draw-and-Hold monitor for Pen & Highlighter
+            // Configure Draw-and-Hold monitor (strictly single-touch, never blocks pinch-to-zoom)
             holdMonitor?.isMonitoringEnabled = (!isPresentationMode && (store.activeTool == .pen || store.activeTool == .highlighter))
             holdMonitor?.pencilOnly = store.pencilOnly
 
@@ -369,7 +408,6 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
             syncPlacedImages(page: page, isPresentationMode: isPresentationMode)
             syncTextBoxes(page: page, isPresentationMode: isPresentationMode)
 
-            // Bring interactive layer to front when arranging images or editing text boxes
             if !isPresentationMode && store.activeTool == .textBox, let tbLayer = textBoxesLayer {
                 container.bringSubviewToFront(tbLayer)
             } else if !isPresentationMode && store.activeTool == .moveImages, let imgLayer = imagesLayer {
@@ -378,7 +416,6 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
                 container.bringSubviewToFront(canvasView)
             }
 
-            // Determine if PencilKit should accept ink right now
             let allowDrawing: Bool
             if isPresentationMode {
                 allowDrawing = (store.activeTool == .pen || store.activeTool == .highlighter || store.activeTool == .eraser)
@@ -387,7 +424,6 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
             }
             canvasView.isUserInteractionEnabled = allowDrawing
 
-            // Sync docked vs Apple Floating PKToolPicker
             if !isPresentationMode && store.toolbarPosition == .appleFloating && allowDrawing {
                 toolPicker.addObserver(canvasView)
                 toolPicker.setVisible(true, forFirstResponder: canvasView)
@@ -408,28 +444,23 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
                   let layer = textBoxesLayer else { return }
             let location = gesture.location(in: layer)
 
-            // If user tapped inside an existing text box, focus & select it
+            // Tap existing text box → select it to open the native SwiftUI Text Editor
             for (id, tbView) in textBoxViewsByID {
                 if tbView.frame.insetBy(dx: -10, dy: -10).contains(location) {
                     store.selectedTextBoxID = id
-                    tbView.focusEditor()
                     return
                 }
             }
 
-            // If a text box is currently open/focused, tapping outside finishes typing & deletes it if empty
-            let anyEditing = textBoxViewsByID.values.contains(where: { $0.isEditingText })
-            if anyEditing || store.selectedTextBoxID != nil {
-                layer.endEditing(true)
+            // If one is already selected, tapping outside closes it & cleans up if empty
+            if store.selectedTextBoxID != nil {
                 store.selectedTextBoxID = nil
                 store.pruneEmptyTextBoxes(except: nil)
                 return
             }
 
-            // Otherwise create a fresh TextBox right where tapped and pop up keyboard immediately
-            if let created = store.addTextBox(at: location) {
-                pendingFocusTextBoxID = created.id
-            }
+            // Create a new TextBox right where tapped — SwiftUI editor opens keyboard immediately!
+            _ = store.addTextBox(at: location)
         }
 
         private func fitPageToViewport(animated: Bool) {
@@ -466,12 +497,8 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
                     view = existing
                 } else {
                     view = PlacedImageHandleView(item: item)
-                    view.onUpdate = { [weak self] updated in
-                        self?.store.updatePlacedImage(updated)
-                    }
-                    view.onDelete = { [weak self] id in
-                        self?.store.deletePlacedImage(id: id)
-                    }
+                    view.onUpdate = { [weak self] updated in self?.store.updatePlacedImage(updated) }
+                    view.onDelete = { [weak self] id in self?.store.deletePlacedImage(id: id) }
                     layer.addSubview(view)
                     imageViewsByID[item.id] = view
                 }
@@ -492,38 +519,18 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
             }
 
             for item in page.textBoxes {
-                let view: TextBoxHandleView
+                let view: TextBoxDisplayHandleView
                 if let existing = textBoxViewsByID[item.id] {
                     view = existing
                 } else {
-                    view = TextBoxHandleView(item: item)
-                    view.onUpdate = { [weak self] updated in
-                        self?.store.updateTextBox(updated)
-                    }
-                    view.onDelete = { [weak self] id in
-                        self?.store.deleteTextBox(id: id)
-                    }
-                    view.onBeginEditing = { [weak self] id in
-                        self?.store.selectedTextBoxID = id
-                    }
-                    view.onEndEditing = { [weak self] id, isEmpty in
-                        if isEmpty {
-                            self?.store.deleteTextBox(id: id)
-                        }
-                    }
+                    view = TextBoxDisplayHandleView(item: item)
+                    view.onUpdate = { [weak self] updated in self?.store.updateTextBox(updated) }
+                    view.onDelete = { [weak self] id in self?.store.deleteTextBox(id: id) }
+                    view.onTapSelect = { [weak self] id in self?.store.selectedTextBoxID = id }
                     layer.addSubview(view)
                     textBoxViewsByID[item.id] = view
                 }
-                let isSelected = (store.selectedTextBoxID == item.id)
-                view.apply(item: item, editable: isTextMode, highlighted: isTextMode && isSelected)
-
-                // Immediately pop up keyboard / focus cursor for newly created text box
-                if isTextMode, pendingFocusTextBoxID == item.id {
-                    pendingFocusTextBoxID = nil
-                    DispatchQueue.main.async {
-                        view.focusEditor()
-                    }
-                }
+                view.apply(item: item, editable: isTextMode, highlighted: isTextMode && store.selectedTextBoxID == item.id)
             }
         }
 
@@ -550,21 +557,32 @@ struct ZoomablePencilCanvasView: UIViewRepresentable {
         func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
             guard !isUpdatingProgrammatically, let pageID = loadedPageID else { return }
 
+            var workingDrawing = canvasView.drawing
+            var modified = false
+
+            // 1. Draw-and-Hold or Shape Mode snap
             let heldInPenOrHighlighter = (store.activeTool == .pen || store.activeTool == .highlighter)
                 && (holdMonitor?.consumeTriggeredHold() ?? false)
-            let shouldSnapShape = (store.activeTool == .shape) || heldInPenOrHighlighter
-
-            if shouldSnapShape,
-               let snapped = ShapeSnapRecognizer.snapLastStrokeIfApplicable(in: canvasView.drawing) {
-                isUpdatingProgrammatically = true
-                canvasView.drawing = snapped
-                isUpdatingProgrammatically = false
-                store.saveDrawing(snapped, for: pageID, bumpRevision: false)
-                controller.refreshUndoState()
-                return
+            if (store.activeTool == .shape || heldInPenOrHighlighter),
+               let snapped = ShapeSnapRecognizer.snapLastStrokeIfApplicable(in: workingDrawing) {
+                workingDrawing = snapped
+                modified = true
             }
 
-            store.saveDrawing(canvasView.drawing, for: pageID, bumpRevision: false)
+            // 2. Dashed / Dotted line style transformation (for Pen & Shapes)
+            if (store.activeTool == .pen || store.activeTool == .shape) && store.activePenLineStyle != .solid,
+               let styled = StrokeStyleTransformer.applyLineStyle(store.activePenLineStyle, toLastStrokeIn: workingDrawing) {
+                workingDrawing = styled
+                modified = true
+            }
+
+            if modified {
+                isUpdatingProgrammatically = true
+                canvasView.drawing = workingDrawing
+                isUpdatingProgrammatically = false
+            }
+
+            store.saveDrawing(workingDrawing, for: pageID, bumpRevision: false)
             controller.refreshUndoState()
         }
     }
@@ -668,11 +686,11 @@ final class PlacedImageHandleView: UIView {
     }
 }
 
-/// Interactive formatted TextBox view (supports Font Family, Bold, Italic, Underline, Size, Color,
-/// iPad software keyboard + Bluetooth / Magic Keyboard / Universal Control).
-final class TextBoxHandleView: UIView, UITextViewDelegate {
-    private let textView = UITextView()
-    private let placeholderLabel = UILabel()
+/// On-canvas TextBox display + drag/resize frame.
+/// Actual text typing happens in the native SwiftUI TextBoxEditorCard (@FocusState) so iPad keyboard
+/// and external Bluetooth / Universal Control keyboards ALWAYS open reliably!
+final class TextBoxDisplayHandleView: UIView {
+    private let label = UILabel()
     private let borderLayer = CAShapeLayer()
     private let resizeHandle = UIView()
     private let deleteButton = UIButton(type: .system)
@@ -680,12 +698,7 @@ final class TextBoxHandleView: UIView, UITextViewDelegate {
     private var item: TextBoxItem
     var onUpdate: ((TextBoxItem) -> Void)?
     var onDelete: ((UUID) -> Void)?
-    var onBeginEditing: ((UUID) -> Void)?
-    var onEndEditing: ((UUID, Bool) -> Void)?
-
-    var isEditingText: Bool {
-        textView.isFirstResponder
-    }
+    var onTapSelect: ((UUID) -> Void)?
 
     init(item: TextBoxItem) {
         self.item = item
@@ -700,16 +713,9 @@ final class TextBoxHandleView: UIView, UITextViewDelegate {
     private func setupUI() {
         backgroundColor = .clear
 
-        textView.backgroundColor = .clear
-        textView.delegate = self
-        textView.isScrollEnabled = false
-        textView.textContainerInset = UIEdgeInsets(top: 6, left: 6, bottom: 6, right: 6)
-        addSubview(textView)
-
-        placeholderLabel.text = "Type here…"
-        placeholderLabel.textColor = UIColor.secondaryLabel.withAlphaComponent(0.65)
-        placeholderLabel.isUserInteractionEnabled = false
-        addSubview(placeholderLabel)
+        label.numberOfLines = 0
+        label.lineBreakMode = .byWordWrapping
+        addSubview(label)
 
         borderLayer.strokeColor = UIColor.systemIndigo.cgColor
         borderLayer.fillColor = UIColor.clear.cgColor
@@ -730,81 +736,44 @@ final class TextBoxHandleView: UIView, UITextViewDelegate {
         deleteButton.addTarget(self, action: #selector(handleDelete), for: .touchUpInside)
         addSubview(deleteButton)
 
+        addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(handleTap)))
         addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleDrag(_:))))
         resizeHandle.addGestureRecognizer(UIPanGestureRecognizer(target: self, action: #selector(handleResize(_:))))
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        textView.frame = bounds
-        placeholderLabel.frame = CGRect(x: 11, y: 6, width: max(40, bounds.width - 20), height: 34)
+        label.frame = bounds.insetBy(dx: 8, dy: 6)
         borderLayer.path = UIBezierPath(roundedRect: bounds, cornerRadius: 6).cgPath
         resizeHandle.frame = CGRect(x: bounds.maxX - 22, y: bounds.maxY - 22, width: 22, height: 22)
         deleteButton.frame = CGRect(x: -10, y: -10, width: 26, height: 26)
     }
 
-    func focusEditor() {
-        textView.isEditable = true
-        textView.becomeFirstResponder()
-    }
-
     func apply(item: TextBoxItem, editable: Bool, highlighted: Bool) {
         self.item = item
-        if !textView.isFirstResponder {
-            self.frame = item.frame
-        }
-        applyTextStyling(item: item)
-        placeholderLabel.font = item.fontFamily.uiFont(size: item.fontSize, bold: false, italic: false)
-        placeholderLabel.isHidden = !editable || !item.text.isEmpty
+        self.frame = item.frame
 
-        textView.isEditable = editable
-        textView.isSelectable = editable
+        if item.text.isEmpty {
+            let phFont = item.fontFamily.uiFont(size: item.fontSize, bold: false, italic: false)
+            label.attributedText = NSAttributedString(
+                string: editable ? "Type in editor…" : "",
+                attributes: [
+                    .font: phFont,
+                    .foregroundColor: UIColor.secondaryLabel.withAlphaComponent(0.55)
+                ]
+            )
+        } else {
+            label.attributedText = PageRenderer.attributedString(for: item)
+        }
 
         borderLayer.isHidden = !editable
-        borderLayer.lineWidth = highlighted ? 2.4 : 1.4
+        borderLayer.lineWidth = highlighted ? 2.5 : 1.4
         resizeHandle.isHidden = !editable
         deleteButton.isHidden = !editable
         isUserInteractionEnabled = editable
     }
 
-    private func applyTextStyling(item: TextBoxItem) {
-        let selectedRange = textView.selectedRange
-        let font = item.fontFamily.uiFont(size: item.fontSize, bold: item.isBold, italic: item.isItalic)
-        var attrs: [NSAttributedString.Key: Any] = [
-            .font: font,
-            .foregroundColor: item.color.uiColor
-        ]
-        if item.isUnderlined {
-            attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
-        }
-        textView.typingAttributes = attrs
-
-        if textView.text != item.text || !textView.isFirstResponder {
-            textView.attributedText = NSAttributedString(string: item.text, attributes: attrs)
-        } else {
-            let currentText = textView.text ?? ""
-            textView.attributedText = NSAttributedString(string: currentText, attributes: attrs)
-            if selectedRange.location <= currentText.count {
-                textView.selectedRange = selectedRange
-            }
-        }
-    }
-
-    func textViewDidBeginEditing(_ textView: UITextView) {
-        onBeginEditing?(item.id)
-    }
-
-    func textViewDidChange(_ textView: UITextView) {
-        item.text = textView.text
-        placeholderLabel.isHidden = !item.text.isEmpty
-        onUpdate?(item)
-    }
-
-    func textViewDidEndEditing(_ textView: UITextView) {
-        let isEmpty = textView.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        onEndEditing?(item.id, isEmpty)
-    }
-
+    @objc private func handleTap() { onTapSelect?(item.id) }
     @objc private func handleDelete() { onDelete?(item.id) }
 
     @objc private func handleDrag(_ gesture: UIPanGestureRecognizer) {
@@ -836,4 +805,4 @@ final class TextBoxHandleView: UIView, UITextViewDelegate {
     }
 }
 
-// EOF: PencilCanvasContainer.swift (TeachCanvas v1.2.1)
+// EOF: PencilCanvasContainer.swift (TeachCanvas v1.3.0)

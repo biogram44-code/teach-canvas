@@ -9,26 +9,27 @@ final class LibraryStore: ObservableObject {
     @Published var folders: [FolderItem] = []
     @Published var notebooks: [NotebookItem] = []
 
-    @Published var selectedFolderID: UUID? = nil
+    // Goodnotes-style Library & Multi-Notebook Tabs state
+    @Published var isShowingLibrary: Bool = false
+    @Published var browsingFolderID: UUID? = nil
+    @Published var openNotebookIDs: [UUID] = []
     @Published var selectedNotebookID: UUID? = nil
     @Published var selectedPageID: UUID? = nil
 
-    // User preferences (persisted in UserDefaults)
-    @Published var toolbarPosition: ToolbarPosition = .top {
-        didSet { UserDefaults.standard.set(toolbarPosition.rawValue, forKey: "tc.toolbarPosition") }
-    }
-    @Published var pencilOnly: Bool = true {
-        didSet { UserDefaults.standard.set(pencilOnly, forKey: "tc.pencilOnly") }
-    }
-    @Published var useObjectEraser: Bool = true {
-        didSet { UserDefaults.standard.set(useObjectEraser, forKey: "tc.useObjectEraser") }
-    }
-    @Published var penStyle: PenStyle = .ballPen {
-        didSet { UserDefaults.standard.set(penStyle.rawValue, forKey: "tc.penStyle") }
-    }
-    @Published var paletteColors: [CodableRGBA] = CodableRGBA.defaultTwelve {
-        didSet { savePaletteColors() }
-    }
+    // Persisted user preferences (synced to both UserDefaults and iCloud Drive settings.json)
+    @Published var toolbarPosition: ToolbarPosition = .top { didSet { persistSettingsIfReady() } }
+    @Published var pencilOnly: Bool = true { didSet { persistSettingsIfReady() } }
+    @Published var useObjectEraser: Bool = true { didSet { persistSettingsIfReady() } }
+    @Published var penStyle: PenStyle = .ballPen { didSet { persistSettingsIfReady() } }
+    @Published var paletteColors: [CodableRGBA] = CodableRGBA.defaultTwelve { didSet { persistSettingsIfReady() } }
+
+    // 3 Customizable Size & Line Style Slots for Pen, Highlighter, and Eraser
+    @Published var penSlots: [SizePresetSlot] = SizePresetSlot.defaultPenSlots { didSet { persistSettingsIfReady() } }
+    @Published var highlighterSlots: [SizePresetSlot] = SizePresetSlot.defaultHighlighterSlots { didSet { persistSettingsIfReady() } }
+    @Published var eraserSlots: [SizePresetSlot] = SizePresetSlot.defaultEraserSlots { didSet { persistSettingsIfReady() } }
+    @Published var selectedPenSlot: Int = 0 { didSet { persistSettingsIfReady() } }
+    @Published var selectedHighlighterSlot: Int = 1 { didSet { persistSettingsIfReady() } }
+    @Published var selectedEraserSlot: Int = 1 { didSet { persistSettingsIfReady() } }
 
     // Active drawing state
     @Published var activeTool: CanvasToolKind = .pen {
@@ -40,13 +41,10 @@ final class LibraryStore: ObservableObject {
         }
     }
     @Published var activeColor: UIColor = CodableRGBA.defaultTwelve[0].uiColor
-    @Published var penWidth: CGFloat = 3.2
-    @Published var highlighterWidth: CGFloat = 22.0
-    @Published var eraserWidth: CGFloat = 20.0
     @Published var selectedPlacedImageID: UUID? = nil
     @Published var selectedTextBoxID: UUID? = nil
 
-    // Revision counter bumped when Lasso / ShapeSnap / Clear mutates PKDrawing programmatically
+    // Revision counter bumped when Lasso / ShapeSnap / Dashed / Clear mutates PKDrawing programmatically
     @Published var drawingRevision: Int = 0
 
     // In-app clipboard for Lasso Copy / Cut / Paste across pages & notebooks
@@ -56,6 +54,14 @@ final class LibraryStore: ObservableObject {
     @Published var isUsingExternalFolder: Bool = false
     @Published var storageLocationName: String = "On This iPad (Local)"
     @Published var storageStatusMessage: String? = nil
+
+    // Computed widths & stroke line style from active slots
+    var penWidth: CGFloat { penSlots[safeSlotIndex(selectedPenSlot)].width }
+    var highlighterWidth: CGFloat { highlighterSlots[safeSlotIndex(selectedHighlighterSlot)].width }
+    var eraserWidth: CGFloat { eraserSlots[safeSlotIndex(selectedEraserSlot)].width }
+    var activePenLineStyle: StrokeLineStyle { penSlots[safeSlotIndex(selectedPenSlot)].lineStyle }
+
+    private var isBootstrapping: Bool = true
 
     // Lightweight caches so page switching feels instant
     private var drawingCache: [UUID: PKDrawing] = [:]
@@ -67,17 +73,12 @@ final class LibraryStore: ObservableObject {
     private var rootDirectory: URL
     private var activeSecurityScopedURL: URL? = nil
     private let bookmarkDefaultsKey = "tc.externalFolderBookmark"
-    private let paletteDefaultsKey = "tc.paletteColors12"
+    private let settingsDefaultsKey = "tc.appSettingsBundle.v1"
 
-    private var drawingsDirectory: URL {
-        rootDirectory.appendingPathComponent("drawings", isDirectory: true)
-    }
-    private var assetsDirectory: URL {
-        rootDirectory.appendingPathComponent("assets", isDirectory: true)
-    }
-    private var indexFileURL: URL {
-        rootDirectory.appendingPathComponent("index.json")
-    }
+    private var drawingsDirectory: URL { rootDirectory.appendingPathComponent("drawings", isDirectory: true) }
+    private var assetsDirectory: URL { rootDirectory.appendingPathComponent("assets", isDirectory: true) }
+    private var indexFileURL: URL { rootDirectory.appendingPathComponent("index.json") }
+    private var settingsFileURL: URL { rootDirectory.appendingPathComponent("settings.json") }
 
     init() {
         let docs = fileManager.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -86,18 +87,90 @@ final class LibraryStore: ObservableObject {
         self.localSandboxRoot = sandbox
         self.rootDirectory = sandbox
 
-        loadPreferences()
+        loadSettingsFromUserDefaults()
         restoreExternalFolderBookmarkIfAvailable()
         ensureDirectories()
+        loadSettingsFromFolderIfPresent()
         loadIndex()
 
         if folders.isEmpty && notebooks.isEmpty {
             seedStarterLibrary()
         }
         selectInitialNotebookIfNeeded()
+        isBootstrapping = false
     }
 
-    // MARK: - 12 Customizable Palette Colors
+    private func safeSlotIndex(_ idx: Int) -> Int {
+        max(0, min(2, idx))
+    }
+
+    // MARK: - Settings Persistence (UserDefaults + iCloud Drive settings.json)
+
+    private func makeSettingsBundle() -> AppSettingsBundle {
+        AppSettingsBundle(
+            schemaVersion: 1,
+            toolbarPosition: toolbarPosition,
+            pencilOnly: pencilOnly,
+            useObjectEraser: useObjectEraser,
+            penStyle: penStyle,
+            paletteColors: paletteColors,
+            penSlots: penSlots,
+            highlighterSlots: highlighterSlots,
+            eraserSlots: eraserSlots,
+            selectedPenSlot: selectedPenSlot,
+            selectedHighlighterSlot: selectedHighlighterSlot,
+            selectedEraserSlot: selectedEraserSlot
+        )
+    }
+
+    private func applySettingsBundle(_ bundle: AppSettingsBundle) {
+        let prev = isBootstrapping
+        isBootstrapping = true
+        toolbarPosition = bundle.toolbarPosition
+        pencilOnly = bundle.pencilOnly
+        useObjectEraser = bundle.useObjectEraser
+        penStyle = bundle.penStyle
+        if bundle.paletteColors.count == 12 {
+            paletteColors = bundle.paletteColors
+            activeColor = bundle.paletteColors[0].uiColor
+        }
+        if bundle.penSlots.count == 3 { penSlots = bundle.penSlots }
+        if bundle.highlighterSlots.count == 3 { highlighterSlots = bundle.highlighterSlots }
+        if bundle.eraserSlots.count == 3 { eraserSlots = bundle.eraserSlots }
+        selectedPenSlot = safeSlotIndex(bundle.selectedPenSlot)
+        selectedHighlighterSlot = safeSlotIndex(bundle.selectedHighlighterSlot)
+        selectedEraserSlot = safeSlotIndex(bundle.selectedEraserSlot)
+        isBootstrapping = prev
+    }
+
+    private func loadSettingsFromUserDefaults() {
+        if let data = UserDefaults.standard.data(forKey: settingsDefaultsKey),
+           let decoded = try? JSONDecoder().decode(AppSettingsBundle.self, from: data) {
+            applySettingsBundle(decoded)
+        }
+    }
+
+    private func loadSettingsFromFolderIfPresent() {
+        guard let data = try? Data(contentsOf: settingsFileURL),
+              let decoded = try? JSONDecoder().decode(AppSettingsBundle.self, from: data) else {
+            return
+        }
+        applySettingsBundle(decoded)
+        UserDefaults.standard.set(data, forKey: settingsDefaultsKey)
+    }
+
+    private func persistSettingsIfReady() {
+        guard !isBootstrapping else { return }
+        let bundle = makeSettingsBundle()
+        guard let data = try? JSONEncoder().encode(bundle) else { return }
+        UserDefaults.standard.set(data, forKey: settingsDefaultsKey)
+        let targetURL = settingsFileURL
+        DispatchQueue.global(qos: .utility).async {
+            try? data.write(to: targetURL, options: [.atomic])
+        }
+    }
+
+    // MARK: - 12 Customizable Palette Colors & 3 Customizable Size/Style Slots
 
     func updatePaletteColor(at index: Int, color: UIColor) {
         guard paletteColors.indices.contains(index) else { return }
@@ -110,9 +183,57 @@ final class LibraryStore: ObservableObject {
         activeColor = paletteColors[0].uiColor
     }
 
-    private func savePaletteColors() {
-        if let data = try? JSONEncoder().encode(paletteColors) {
-            UserDefaults.standard.set(data, forKey: paletteDefaultsKey)
+    func activeSlotsForToolbar() -> [SizePresetSlot] {
+        switch activeTool {
+        case .highlighter: return highlighterSlots
+        case .eraser: return eraserSlots
+        default: return penSlots
+        }
+    }
+
+    func activeSlotIndexForToolbar() -> Int {
+        switch activeTool {
+        case .highlighter: return safeSlotIndex(selectedHighlighterSlot)
+        case .eraser: return safeSlotIndex(selectedEraserSlot)
+        default: return safeSlotIndex(selectedPenSlot)
+        }
+    }
+
+    func selectSizeSlot(_ index: Int) {
+        let idx = safeSlotIndex(index)
+        switch activeTool {
+        case .highlighter:
+            selectedHighlighterSlot = idx
+        case .eraser:
+            useObjectEraser = false
+            selectedEraserSlot = idx
+        default:
+            selectedPenSlot = idx
+        }
+    }
+
+    func updateSlotWidth(_ width: CGFloat, at index: Int) {
+        let idx = safeSlotIndex(index)
+        switch activeTool {
+        case .highlighter:
+            highlighterSlots[idx].width = max(8, min(48, width))
+        case .eraser:
+            useObjectEraser = false
+            eraserSlots[idx].width = max(6, min(60, width))
+        default:
+            penSlots[idx].width = max(1, min(24, width))
+        }
+    }
+
+    func updateSlotLineStyle(_ style: StrokeLineStyle, at index: Int) {
+        let idx = safeSlotIndex(index)
+        switch activeTool {
+        case .highlighter:
+            highlighterSlots[idx].lineStyle = style
+        case .eraser:
+            break
+        default:
+            penSlots[idx].lineStyle = style
         }
     }
 
@@ -180,19 +301,27 @@ final class LibraryStore: ObservableObject {
             clearCaches()
             folders = []
             notebooks = []
+            openNotebookIDs = []
+            loadSettingsFromFolderIfPresent()
             loadIndex()
-            selectedNotebookID = notebooks.first?.id
-            selectedFolderID = notebooks.first?.folderID
-            selectedPageID = notebooks.first?.pages.first?.id
+            if let first = notebooks.first {
+                openNotebook(first)
+            } else {
+                selectedNotebookID = nil
+                selectedPageID = nil
+                isShowingLibrary = true
+            }
             drawingRevision += 1
-            storageStatusMessage = "Loaded existing notes from \"\(url.lastPathComponent)\""
+            storageStatusMessage = "Loaded notes & settings from \"\(url.lastPathComponent)\""
         } else if previousRoot != url {
             migrateFiles(from: previousRoot, to: url)
             saveIndex()
+            persistSettingsIfReady()
             clearCaches()
             drawingRevision += 1
-            storageStatusMessage = "Moved notes to \"\(url.lastPathComponent)\""
+            storageStatusMessage = "Moved notes & settings to \"\(url.lastPathComponent)\""
         } else {
+            persistSettingsIfReady()
             storageStatusMessage = "Connected to \"\(url.lastPathComponent)\""
         }
         return true
@@ -204,10 +333,15 @@ final class LibraryStore: ObservableObject {
 
         ensureDirectories()
         clearCaches()
+        loadSettingsFromFolderIfPresent()
         loadIndex()
+
+        // Keep only open tabs that still exist
+        openNotebookIDs = openNotebookIDs.filter { id in notebooks.contains(where: { $0.id == id }) }
 
         if let prevNB = prevNotebookID, notebooks.contains(where: { $0.id == prevNB }) {
             selectedNotebookID = prevNB
+            if !openNotebookIDs.contains(prevNB) { openNotebookIDs.append(prevNB) }
             if let nb = currentNotebook,
                let prevP = prevPageID,
                nb.pages.contains(where: { $0.id == prevP }) {
@@ -215,13 +349,15 @@ final class LibraryStore: ObservableObject {
             } else {
                 selectedPageID = currentNotebook?.pages.first?.id
             }
+        } else if let first = notebooks.first {
+            openNotebook(first)
         } else {
-            selectedNotebookID = notebooks.first?.id
-            selectedFolderID = notebooks.first?.folderID
-            selectedPageID = notebooks.first?.pages.first?.id
+            selectedNotebookID = nil
+            selectedPageID = nil
+            isShowingLibrary = true
         }
         drawingRevision += 1
-        storageStatusMessage = "Refreshed from \"\(storageLocationName)\""
+        storageStatusMessage = "Refreshed notes & settings from \"\(storageLocationName)\""
     }
 
     func disconnectExternalFolder() {
@@ -236,13 +372,18 @@ final class LibraryStore: ObservableObject {
         clearCaches()
         folders = []
         notebooks = []
+        openNotebookIDs = []
         loadIndex()
         if folders.isEmpty && notebooks.isEmpty {
             seedStarterLibrary()
         }
-        selectedNotebookID = notebooks.first?.id
-        selectedFolderID = notebooks.first?.folderID
-        selectedPageID = notebooks.first?.pages.first?.id
+        if let first = notebooks.first {
+            openNotebook(first)
+        } else {
+            selectedNotebookID = nil
+            selectedPageID = nil
+            isShowingLibrary = true
+        }
         drawingRevision += 1
         storageStatusMessage = "Switched to local storage (iCloud folder kept untouched)"
     }
@@ -295,31 +436,6 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    // MARK: - Setup & Preferences
-
-    private func loadPreferences() {
-        if let rawPos = UserDefaults.standard.string(forKey: "tc.toolbarPosition"),
-           let pos = ToolbarPosition(rawValue: rawPos) {
-            self.toolbarPosition = pos
-        }
-        if UserDefaults.standard.object(forKey: "tc.pencilOnly") != nil {
-            self.pencilOnly = UserDefaults.standard.bool(forKey: "tc.pencilOnly")
-        }
-        if UserDefaults.standard.object(forKey: "tc.useObjectEraser") != nil {
-            self.useObjectEraser = UserDefaults.standard.bool(forKey: "tc.useObjectEraser")
-        }
-        if let rawPen = UserDefaults.standard.string(forKey: "tc.penStyle"),
-           let style = PenStyle(rawValue: rawPen) {
-            self.penStyle = style
-        }
-        if let data = UserDefaults.standard.data(forKey: paletteDefaultsKey),
-           let decoded = try? JSONDecoder().decode([CodableRGBA].self, from: data),
-           decoded.count == 12 {
-            self.paletteColors = decoded
-            self.activeColor = decoded[0].uiColor
-        }
-    }
-
     private func ensureDirectories() {
         try? fileManager.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
         try? fileManager.createDirectory(at: drawingsDirectory, withIntermediateDirectories: true)
@@ -360,23 +476,30 @@ final class LibraryStore: ObservableObject {
 
         self.folders = [termFolder, calcFolder, physicsFolder]
         self.notebooks = [sampleNotebook]
-        self.selectedFolderID = calcFolder.id
+        self.browsingFolderID = calcFolder.id
+        self.openNotebookIDs = [sampleNotebook.id]
         self.selectedNotebookID = sampleNotebook.id
         self.selectedPageID = page1.id
+        self.isShowingLibrary = false
         saveIndex()
     }
 
     private func selectInitialNotebookIfNeeded() {
         if selectedNotebookID == nil, let first = notebooks.first {
-            selectedNotebookID = first.id
-            selectedFolderID = first.folderID
-            selectedPageID = first.pages.first?.id
-        } else if let nb = currentNotebook, selectedPageID == nil {
-            selectedPageID = nb.pages.first?.id
+            openNotebook(first)
+        } else if let nb = currentNotebook {
+            if !openNotebookIDs.contains(nb.id) { openNotebookIDs.append(nb.id) }
+            if selectedPageID == nil { selectedPageID = nb.pages.first?.id }
+        } else {
+            isShowingLibrary = true
         }
     }
 
-    // MARK: - Selection Helpers
+    // MARK: - Multi-Notebook Tabs & Selection Helpers
+
+    var openNotebooks: [NotebookItem] {
+        openNotebookIDs.compactMap { id in notebooks.first(where: { $0.id == id }) }
+    }
 
     var currentNotebook: NotebookItem? {
         guard let id = selectedNotebookID else { return nil }
@@ -396,12 +519,46 @@ final class LibraryStore: ObservableObject {
         return nb.pages.firstIndex(where: { $0.id == pageID }) ?? 0
     }
 
-    func selectNotebook(_ notebook: NotebookItem) {
+    func openNotebook(_ notebook: NotebookItem) {
+        if !openNotebookIDs.contains(notebook.id) {
+            openNotebookIDs.append(notebook.id)
+        }
         selectedNotebookID = notebook.id
-        selectedFolderID = notebook.folderID
+        browsingFolderID = notebook.folderID
         selectedPageID = notebook.pages.first?.id
         selectedPlacedImageID = nil
         selectedTextBoxID = nil
+        isShowingLibrary = false
+    }
+
+    func switchToTab(_ notebookID: UUID) {
+        guard let nb = notebooks.first(where: { $0.id == notebookID }) else { return }
+        selectedNotebookID = nb.id
+        selectedPageID = nb.pages.first?.id
+        selectedPlacedImageID = nil
+        selectedTextBoxID = nil
+        isShowingLibrary = false
+    }
+
+    func closeNotebookTab(_ notebookID: UUID) {
+        guard let idx = openNotebookIDs.firstIndex(of: notebookID) else { return }
+        openNotebookIDs.remove(at: idx)
+        if selectedNotebookID == notebookID {
+            if let nextID = openNotebookIDs[safe: max(0, idx - 1)] ?? openNotebookIDs.first {
+                switchToTab(nextID)
+            } else {
+                selectedNotebookID = nil
+                selectedPageID = nil
+                isShowingLibrary = true
+            }
+        }
+    }
+
+    func goBackToLibrary() {
+        if let nb = currentNotebook {
+            browsingFolderID = nb.folderID
+        }
+        isShowingLibrary = true
     }
 
     func selectPage(_ pageID: UUID) {
@@ -449,6 +606,11 @@ final class LibraryStore: ObservableObject {
         return result
     }
 
+    func parentFolderID(of folderID: UUID?) -> UUID? {
+        guard let id = folderID else { return nil }
+        return folders.first(where: { $0.id == id })?.parentID
+    }
+
     func allDescendantFolderIDs(of folderID: UUID) -> Set<UUID> {
         var collected: Set<UUID> = [folderID]
         var queue: [UUID] = [folderID]
@@ -486,19 +648,27 @@ final class LibraryStore: ObservableObject {
             guard let fid = nb.folderID else { return false }
             return idsToDelete.contains(fid)
         }
-        for nb in notebooksToDelete { cleanupFiles(for: nb) }
+        for nb in notebooksToDelete {
+            cleanupFiles(for: nb)
+            openNotebookIDs.removeAll { $0 == nb.id }
+        }
         notebooks.removeAll { nb in
             guard let fid = nb.folderID else { return false }
             return idsToDelete.contains(fid)
         }
         folders.removeAll { idsToDelete.contains($0.id) }
 
-        if let selFolder = selectedFolderID, idsToDelete.contains(selFolder) {
-            selectedFolderID = nil
+        if let selFolder = browsingFolderID, idsToDelete.contains(selFolder) {
+            browsingFolderID = nil
         }
         if let selNB = selectedNotebookID, !notebooks.contains(where: { $0.id == selNB }) {
-            selectedNotebookID = notebooks.first?.id
-            selectedPageID = currentNotebook?.pages.first?.id
+            if let nextID = openNotebookIDs.first {
+                switchToTab(nextID)
+            } else {
+                selectedNotebookID = nil
+                selectedPageID = nil
+                isShowingLibrary = true
+            }
         }
         saveIndex()
     }
@@ -524,7 +694,7 @@ final class LibraryStore: ObservableObject {
             pages: [firstPage]
         )
         notebooks.insert(notebook, at: 0)
-        selectNotebook(notebook)
+        openNotebook(notebook)
         saveIndex()
         return notebook
     }
@@ -548,9 +718,15 @@ final class LibraryStore: ObservableObject {
         guard let idx = notebooks.firstIndex(where: { $0.id == id }) else { return }
         let removed = notebooks.remove(at: idx)
         cleanupFiles(for: removed)
+        openNotebookIDs.removeAll { $0 == id }
         if selectedNotebookID == id {
-            selectedNotebookID = notebooks.first?.id
-            selectedPageID = currentNotebook?.pages.first?.id
+            if let nextID = openNotebookIDs.first {
+                switchToTab(nextID)
+            } else {
+                selectedNotebookID = nil
+                selectedPageID = nil
+                isShowingLibrary = true
+            }
         }
         saveIndex()
     }
@@ -592,12 +768,8 @@ final class LibraryStore: ObservableObject {
         let source = notebooks[nbIdx].pages[pIdx]
         var copy = source
         copy.id = UUID()
-        copy.placedImages = source.placedImages.map { img in
-            var c = img; c.id = UUID(); return c
-        }
-        copy.textBoxes = source.textBoxes.map { tb in
-            var c = tb; c.id = UUID(); return c
-        }
+        copy.placedImages = source.placedImages.map { img in var c = img; c.id = UUID(); return c }
+        copy.textBoxes = source.textBoxes.map { tb in var c = tb; c.id = UUID(); return c }
         let sourceDrawing = loadDrawing(for: source.id)
         saveDrawing(sourceDrawing, for: copy.id, bumpRevision: false)
 
@@ -690,9 +862,7 @@ final class LibraryStore: ObservableObject {
 
     @discardableResult
     func addTextBox(at pagePoint: CGPoint) -> TextBoxItem? {
-        // Clean up any leftover empty text boxes before creating a fresh one
         pruneEmptyTextBoxes(except: nil)
-
         guard let nbID = selectedNotebookID,
               let pID = currentPage?.id,
               let nbIdx = notebooks.firstIndex(where: { $0.id == nbID }),
@@ -703,8 +873,6 @@ final class LibraryStore: ObservableObject {
         let clampedX = max(20, min(pagePoint.x - boxW * 0.25, pageSize.width - boxW - 20))
         let clampedY = max(20, min(pagePoint.y - boxH * 0.25, pageSize.height - boxH - 20))
 
-        let defaultTextColor = CodableRGBA(uiColor: activeColor)
-
         let item = TextBoxItem(
             text: "",
             x: clampedX,
@@ -712,7 +880,7 @@ final class LibraryStore: ObservableObject {
             width: boxW,
             height: boxH,
             fontSize: 26,
-            color: defaultTextColor
+            color: CodableRGBA(uiColor: activeColor)
         )
         notebooks[nbIdx].pages[pIdx].textBoxes.append(item)
         notebooks[nbIdx].updatedAt = Date()
@@ -762,16 +930,14 @@ final class LibraryStore: ObservableObject {
         }
     }
 
-    // MARK: - Drawings Persistence (Zero-Lag Binary PKDrawing)
+    // MARK: - Drawings Persistence
 
     func drawingURL(for pageID: UUID) -> URL {
         drawingsDirectory.appendingPathComponent("\(pageID.uuidString).pkdrawing")
     }
 
     func loadDrawing(for pageID: UUID) -> PKDrawing {
-        if let cached = drawingCache[pageID] {
-            return cached
-        }
+        if let cached = drawingCache[pageID] { return cached }
         let url = drawingURL(for: pageID)
         if let data = try? Data(contentsOf: url),
            let drawing = try? PKDrawing(data: data) {
@@ -794,9 +960,7 @@ final class LibraryStore: ObservableObject {
            let idx = notebooks.firstIndex(where: { $0.id == nbID }) {
             notebooks[idx].updatedAt = Date()
         }
-        if bumpRevision {
-            drawingRevision += 1
-        }
+        if bumpRevision { drawingRevision += 1 }
     }
 
     func clearCurrentPageInk() {
@@ -874,14 +1038,14 @@ final class LibraryStore: ObservableObject {
             let title = sourceURL.deletingPathExtension().lastPathComponent
             let notebook = NotebookItem(
                 title: title.isEmpty ? "Imported PDF" : title,
-                folderID: selectedFolderID,
+                folderID: browsingFolderID,
                 defaultPaperColor: .white,
                 defaultPaperPattern: .blank,
                 defaultCanvasPreset: .landscapeSlide,
                 pages: importedPages
             )
             notebooks.insert(notebook, at: 0)
-            selectNotebook(notebook)
+            openNotebook(notebook)
         }
         saveIndex()
         return true
@@ -941,7 +1105,7 @@ final class LibraryStore: ObservableObject {
         saveIndex()
     }
 
-    // MARK: - PencilKit Active Tool Construction (Ball / Fountain / Brush / Highlighter / Eraser)
+    // MARK: - PencilKit Active Tool Construction
 
     func currentPKTool() -> PKTool {
         switch activeTool {
@@ -979,7 +1143,7 @@ final class LibraryStore: ObservableObject {
                 return PKInkingTool(.pen, color: color, width: width)
             }
         case .brushPen:
-            return PKInkingTool(.marker, color: color, width: max(width * 1.4, 4.0))
+            return PKInkingTool(.marker, color: color, width: max(width * 1.35, 4.0))
         }
     }
 
@@ -1046,7 +1210,7 @@ final class LibraryStore: ObservableObject {
 
         var importedNotebook = bundle.notebook
         importedNotebook.id = UUID()
-        importedNotebook.folderID = selectedFolderID
+        importedNotebook.folderID = browsingFolderID
         importedNotebook.updatedAt = Date()
 
         var newPages: [PageItem] = []
@@ -1073,10 +1237,16 @@ final class LibraryStore: ObservableObject {
         }
         importedNotebook.pages = newPages.isEmpty ? [PageItem()] : newPages
         notebooks.insert(importedNotebook, at: 0)
-        selectNotebook(importedNotebook)
+        openNotebook(importedNotebook)
         saveIndex()
         return importedNotebook
     }
 }
 
-// EOF: LibraryStore.swift (TeachCanvas v1.2.0)
+private extension Array {
+    subscript(safe index: Int) -> Element? {
+        indices.contains(index) ? self[index] : nil
+    }
+}
+
+// EOF: LibraryStore.swift (TeachCanvas v1.3.0)

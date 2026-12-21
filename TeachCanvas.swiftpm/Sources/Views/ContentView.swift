@@ -3,7 +3,6 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject var store: LibraryStore
 
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
     @State private var sharePayload: SharePayload? = nil
     @State private var showPresentation: Bool = false
     @State private var showCreateFolder: Bool = false
@@ -14,24 +13,28 @@ struct ContentView: View {
     @State private var moveNotebookTarget: NotebookItem? = nil
 
     var body: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            SidebarView(
-                sharePayload: $sharePayload,
-                showCreateFolder: $showCreateFolder,
-                createFolderParentID: $createFolderParentID,
-                showCreateNotebook: $showCreateNotebook,
-                createNotebookFolderID: $createNotebookFolderID,
-                showSettings: $showSettings,
-                moveNotebookTarget: $moveNotebookTarget
-            )
-        } detail: {
-            WorkspaceView(
-                sharePayload: $sharePayload,
-                showPresentation: $showPresentation,
-                showCreateNotebook: $showCreateNotebook
-            )
+        Group {
+            if store.isShowingLibrary || store.currentNotebook == nil {
+                LibraryHomeView(
+                    sharePayload: $sharePayload,
+                    showCreateFolder: $showCreateFolder,
+                    createFolderParentID: $createFolderParentID,
+                    showCreateNotebook: $showCreateNotebook,
+                    createNotebookFolderID: $createNotebookFolderID,
+                    showSettings: $showSettings,
+                    moveNotebookTarget: $moveNotebookTarget
+                )
+            } else {
+                NavigationStack {
+                    WorkspaceView(
+                        sharePayload: $sharePayload,
+                        showPresentation: $showPresentation,
+                        showCreateNotebook: $showCreateNotebook,
+                        showSettings: $showSettings
+                    )
+                }
+            }
         }
-        .navigationSplitViewStyle(.balanced)
         .sheet(item: $sharePayload) { payload in
             ActivityShareSheet(items: payload.items)
         }
@@ -54,4 +57,4 @@ struct ContentView: View {
     }
 }
 
-// EOF: ContentView.swift (TeachCanvas v1.0.0)
+// EOF: ContentView.swift (TeachCanvas v1.3.0)

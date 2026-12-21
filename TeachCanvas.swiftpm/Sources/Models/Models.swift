@@ -171,6 +171,60 @@ enum PenStyle: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+enum StrokeLineStyle: String, Codable, CaseIterable, Identifiable {
+    case solid
+    case dashed
+    case dotted
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .solid: return "Solid"
+        case .dashed: return "Dashed"
+        case .dotted: return "Dotted"
+        }
+    }
+}
+
+struct SizePresetSlot: Codable, Equatable, Hashable {
+    var width: CGFloat
+    var lineStyle: StrokeLineStyle = .solid
+
+    static let defaultPenSlots: [SizePresetSlot] = [
+        SizePresetSlot(width: 2.5, lineStyle: .solid),
+        SizePresetSlot(width: 6.0, lineStyle: .solid),
+        SizePresetSlot(width: 12.0, lineStyle: .solid)
+    ]
+
+    static let defaultHighlighterSlots: [SizePresetSlot] = [
+        SizePresetSlot(width: 14.0, lineStyle: .solid),
+        SizePresetSlot(width: 24.0, lineStyle: .solid),
+        SizePresetSlot(width: 38.0, lineStyle: .solid)
+    ]
+
+    static let defaultEraserSlots: [SizePresetSlot] = [
+        SizePresetSlot(width: 12.0, lineStyle: .solid),
+        SizePresetSlot(width: 26.0, lineStyle: .solid),
+        SizePresetSlot(width: 46.0, lineStyle: .solid)
+    ]
+}
+
+struct AppSettingsBundle: Codable {
+    var schemaVersion: Int = 1
+    var toolbarPosition: ToolbarPosition = .top
+    var pencilOnly: Bool = true
+    var useObjectEraser: Bool = true
+    var penStyle: PenStyle = .ballPen
+    var paletteColors: [CodableRGBA] = CodableRGBA.defaultTwelve
+    var penSlots: [SizePresetSlot] = SizePresetSlot.defaultPenSlots
+    var highlighterSlots: [SizePresetSlot] = SizePresetSlot.defaultHighlighterSlots
+    var eraserSlots: [SizePresetSlot] = SizePresetSlot.defaultEraserSlots
+    var selectedPenSlot: Int = 0
+    var selectedHighlighterSlot: Int = 1
+    var selectedEraserSlot: Int = 1
+}
+
 enum CanvasToolKind: String, CaseIterable, Identifiable {
     case pen
     case highlighter

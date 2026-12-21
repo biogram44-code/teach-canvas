@@ -2,19 +2,19 @@ import SwiftUI
 import UIKit
 import PhotosUI
 
-/// Goodnotes-style dockable tool panel (Top by default, movable to Bottom / Left / Right / Apple Floating):
-/// - Ball Pen, Fountain Pen, Brush Pen, Highlighter, Shapes, Eraser (Stroke / Precision + Size),
-///   Lasso, TextBox (T), Direct Photo Album picker, Laser Pointer
-/// - 12 direct customizable color slots (tap to pick, long-press to customize any slot)
-/// - 3 quick size presets + fine slider popovers
+/// Goodnotes-style dockable tool panel (v1.3.0):
+/// - Pen button switches Ball Pen / Fountain Pen / Brush Pen only
+/// - 3 customizable Size Dots: 1-tap switches slot; tap active dot or long-press any dot
+///   to adjust thickness slider AND Solid / Dashed / Dotted stroke style!
+/// - 12 customizable color slots (synced via iCloud Drive settings.json)
 struct DrawingToolbarView: View {
     @ObservedObject var store: LibraryStore
     @ObservedObject var controller: CanvasController
     @Binding var selectedPhotoItem: PhotosPickerItem?
 
-    @State private var showPenPopover: Bool = false
-    @State private var showHighlighterPopover: Bool = false
+    @State private var showPenStylePopover: Bool = false
     @State private var showEraserPopover: Bool = false
+    @State private var editingSizeSlotIndex: Int? = nil
     @State private var editingColorSlotIndex: Int? = nil
     @State private var editingSlotColor: Color = .blue
 
@@ -87,10 +87,10 @@ struct DrawingToolbarView: View {
 
         barDivider
 
-        // 1. Pen (Ball / Fountain / Brush)
+        // 1. Pen (Ball / Fountain / Brush ONLY — size lives in the 3 dots!)
         Button {
             if store.activeTool == .pen {
-                showPenPopover.toggle()
+                showPenStylePopover.toggle()
             } else {
                 store.activeTool = .pen
             }
@@ -108,17 +108,13 @@ struct DrawingToolbarView: View {
         }
         .buttonStyle(.plain)
         .help("\(store.penStyle.title) (Tap again to switch Ball / Fountain / Brush)")
-        .popover(isPresented: $showPenPopover) {
-            penSettingsPopover
+        .popover(isPresented: $showPenStylePopover) {
+            penStyleOnlyPopover
         }
 
         // 2. Highlighter
         Button {
-            if store.activeTool == .highlighter {
-                showHighlighterPopover.toggle()
-            } else {
-                store.activeTool = .highlighter
-            }
+            store.activeTool = .highlighter
         } label: {
             Image(systemName: "highlighter")
                 .font(.system(size: 15, weight: store.activeTool == .highlighter ? .bold : .regular))
@@ -127,12 +123,9 @@ struct DrawingToolbarView: View {
                 .background(toolHighlight(store.activeTool == .highlighter))
         }
         .buttonStyle(.plain)
-        .help("Highlighter (Tap again for size)")
-        .popover(isPresented: $showHighlighterPopover) {
-            highlighterSettingsPopover
-        }
+        .help("Highlighter")
 
-        // 3. Shapes (Lines, Circles, Rectangles, Triangles)
+        // 3. Shapes
         Button {
             store.activeTool = .shape
         } label: {
@@ -143,9 +136,9 @@ struct DrawingToolbarView: View {
                 .background(toolHighlight(store.activeTool == .shape))
         }
         .buttonStyle(.plain)
-        .help("Shapes (Snap lines, circles, rectangles, triangles)")
+        .help("Shapes (Snap lines, circles, triangles, rectangles)")
 
-        // 4. Eraser (Stroke vs Precision + Size)
+        // 4. Eraser (Stroke vs Precision)
         Button {
             if store.activeTool == .eraser {
                 showEraserPopover.toggle()
@@ -165,9 +158,9 @@ struct DrawingToolbarView: View {
             .background(toolHighlight(store.activeTool == .eraser))
         }
         .buttonStyle(.plain)
-        .help("Eraser (Tap again for Stroke / Precision & Size)")
+        .help("Eraser (Tap again to switch Stroke / Precision)")
         .popover(isPresented: $showEraserPopover) {
-            eraserSettingsPopover
+            eraserModePopover
         }
 
         // 5. Goodnotes Lasso
@@ -181,7 +174,7 @@ struct DrawingToolbarView: View {
                 .background(toolHighlight(store.activeTool == .lasso))
         }
         .buttonStyle(.plain)
-        .help("Lasso (Screenshot & Share, Copy, Cut, Duplicate, Resize, Color, Delete)")
+        .help("Lasso (Screenshot & Preview, Copy, Cut, Duplicate, Resize, Color, Delete)")
 
         // 6. Text Box (T)
         Button {
@@ -206,7 +199,7 @@ struct DrawingToolbarView: View {
         .buttonStyle(.plain)
         .help("Add Image from iPad Photo Album")
 
-        // 8. Laser Pointer (Pointer with Fading Tail)
+        // 8. Laser Pointer (Smooth Bezier Tail)
         Button {
             store.activeTool = .laserPointer
         } label: {
@@ -220,7 +213,7 @@ struct DrawingToolbarView: View {
                 )
         }
         .buttonStyle(.plain)
-        .help("Laser Pointer (Fading Tail)")
+        .help("Laser Pointer")
 
         barDivider
 
@@ -230,10 +223,7 @@ struct DrawingToolbarView: View {
             Circle()
                 .fill(swatch.swiftUIColor)
                 .frame(width: 22, height: 22)
-                .overlay(
-                    Circle()
-                        .stroke(Color.primary.opacity(0.28), lineWidth: 1)
-                )
+                .overlay(Circle().stroke(Color.primary.opacity(0.28), lineWidth: 1))
                 .overlay(
                     Circle()
                         .stroke(Color.indigo, lineWidth: isSelected ? 2.5 : 0)
@@ -250,15 +240,58 @@ struct DrawingToolbarView: View {
                     editingSlotColor = swatch.swiftUIColor
                     editingColorSlotIndex = idx
                 }
-                .help("Tap to select • Long-press to customize slot \(idx + 1)")
+                .help("Tap to pick • Long-press to customize color \(idx + 1)")
         }
 
         barDivider
 
-        // 3 Quick Size Dots (adapts to Pen / Highlighter / Precision Eraser)
-        strokeWidthButton(label: "Small", width: activeWidthPreset(index: 0), dotSize: 6)
-        strokeWidthButton(label: "Medium", width: activeWidthPreset(index: 1), dotSize: 10)
-        strokeWidthButton(label: "Large", width: activeWidthPreset(index: 2), dotSize: 15)
+        // 3 Customizable Size & Line Style Dots (Solid / Dashed / Dotted)
+        let slots = store.activeSlotsForToolbar()
+        let activeIdx = store.activeSlotIndexForToolbar()
+        ForEach(0..<3, id: \.self) { idx in
+            let slot = slots[idx]
+            let isSelected = (idx == activeIdx)
+            let dotSize: CGFloat = [7, 11, 16][idx]
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(isSelected ? Color.indigo.opacity(0.20) : Color.clear)
+                    .frame(width: 30, height: 30)
+
+                if slot.lineStyle == .solid || store.activeTool == .eraser || store.activeTool == .highlighter {
+                    Circle()
+                        .fill(isSelected ? Color.indigo : Color.primary)
+                        .frame(width: dotSize, height: dotSize)
+                } else if slot.lineStyle == .dashed {
+                    Circle()
+                        .stroke(isSelected ? Color.indigo : Color.primary, style: StrokeStyle(lineWidth: 2.5, dash: [3, 2]))
+                        .frame(width: max(12, dotSize), height: max(12, dotSize))
+                } else {
+                    Circle()
+                        .stroke(isSelected ? Color.indigo : Color.primary, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, dash: [1, 3.5]))
+                        .frame(width: max(12, dotSize), height: max(12, dotSize))
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if isSelected {
+                    editingSizeSlotIndex = idx
+                } else {
+                    store.selectSizeSlot(idx)
+                }
+            }
+            .onLongPressGesture(minimumDuration: 0.35) {
+                store.selectSizeSlot(idx)
+                editingSizeSlotIndex = idx
+            }
+            .popover(isPresented: Binding(
+                get: { editingSizeSlotIndex == idx },
+                set: { if !$0 { editingSizeSlotIndex = nil } }
+            )) {
+                sizeAndStrokeStylePopover(slotIndex: idx)
+            }
+            .help("Tap to select • Tap again or long-press for thickness & Solid/Dashed/Dotted")
+        }
 
         barDivider
 
@@ -295,8 +328,8 @@ struct DrawingToolbarView: View {
 
     // MARK: - Popovers
 
-    private var penSettingsPopover: some View {
-        VStack(alignment: .leading, spacing: 14) {
+    private var penStyleOnlyPopover: some View {
+        VStack(alignment: .leading, spacing: 10) {
             Text("Pen Style")
                 .font(.caption.weight(.semibold))
                 .foregroundColor(.secondary)
@@ -307,41 +340,13 @@ struct DrawingToolbarView: View {
                 }
             }
             .pickerStyle(.segmented)
-
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    Text("Pen Size")
-                        .font(.caption.weight(.semibold))
-                        .foregroundColor(.secondary)
-                    Spacer()
-                    Text(String(format: "%.1f pt", store.penWidth))
-                        .font(.caption.monospacedDigit())
-                }
-                Slider(value: $store.penWidth, in: 1.0...16.0, step: 0.5)
-            }
         }
         .padding(16)
         .frame(width: 280)
     }
 
-    private var highlighterSettingsPopover: some View {
+    private var eraserModePopover: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("Highlighter Size")
-                    .font(.caption.weight(.semibold))
-                    .foregroundColor(.secondary)
-                Spacer()
-                Text(String(format: "%.0f pt", store.highlighterWidth))
-                    .font(.caption.monospacedDigit())
-            }
-            Slider(value: $store.highlighterWidth, in: 8.0...44.0, step: 2.0)
-        }
-        .padding(16)
-        .frame(width: 240)
-    }
-
-    private var eraserSettingsPopover: some View {
-        VStack(alignment: .leading, spacing: 14) {
             Text("Eraser Mode")
                 .font(.caption.weight(.semibold))
                 .foregroundColor(.secondary)
@@ -352,26 +357,75 @@ struct DrawingToolbarView: View {
             }
             .pickerStyle(.segmented)
 
-            if !store.useObjectEraser {
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack {
-                        Text("Precision Eraser Size")
-                            .font(.caption.weight(.semibold))
-                            .foregroundColor(.secondary)
-                        Spacer()
-                        Text(String(format: "%.0f pt", store.eraserWidth))
-                            .font(.caption.monospacedDigit())
-                    }
-                    Slider(value: $store.eraserWidth, in: 6.0...60.0, step: 2.0)
-                }
-            } else {
-                Text("Touches any part of a stroke to erase the entire stroke.")
-                    .font(.caption2)
+            Text(store.useObjectEraser
+                 ? "Erases the entire stroke on touch."
+                 : "Use the 3 size dots on the toolbar to adjust Precision Eraser width.")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+        }
+        .padding(16)
+        .frame(width: 270)
+    }
+
+    private func sizeAndStrokeStylePopover(slotIndex: Int) -> some View {
+        let slots = store.activeSlotsForToolbar()
+        let currentSlot = slots[max(0, min(2, slotIndex))]
+        let range: ClosedRange<Double> = {
+            switch store.activeTool {
+            case .highlighter: return 8.0...48.0
+            case .eraser: return 6.0...60.0
+            default: return 1.0...24.0
+            }
+        }()
+        let title: String = {
+            switch store.activeTool {
+            case .highlighter: return "Highlighter Slot \(slotIndex + 1)"
+            case .eraser: return "Precision Eraser Slot \(slotIndex + 1)"
+            default: return "Pen Slot \(slotIndex + 1)"
+            }
+        }()
+
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text(title)
+                    .font(.caption.weight(.semibold))
                     .foregroundColor(.secondary)
+                Spacer()
+                Text(String(format: "%.1f pt", currentSlot.width))
+                    .font(.caption.monospacedDigit().weight(.semibold))
+            }
+
+            Slider(
+                value: Binding(
+                    get: { Double(currentSlot.width) },
+                    set: { store.updateSlotWidth(CGFloat($0), at: slotIndex) }
+                ),
+                in: range,
+                step: store.activeTool == .pen || store.activeTool == .shape ? 0.5 : 2.0
+            )
+
+            if store.activeTool != .eraser && store.activeTool != .highlighter {
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Stroke Style")
+                        .font(.caption.weight(.semibold))
+                        .foregroundColor(.secondary)
+
+                    Picker("Stroke Style", selection: Binding(
+                        get: { currentSlot.lineStyle },
+                        set: { store.updateSlotLineStyle($0, at: slotIndex) }
+                    )) {
+                        ForEach(StrokeLineStyle.allCases) { style in
+                            Text(style.title).tag(style)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                }
             }
         }
         .padding(16)
-        .frame(width: 280)
+        .frame(width: 270)
     }
 
     private func editColorSlotSheet(slotIndex: Int) -> some View {
@@ -421,53 +475,6 @@ struct DrawingToolbarView: View {
         }
     }
 
-    private func activeWidthPreset(index: Int) -> CGFloat {
-        switch store.activeTool {
-        case .highlighter:
-            return [14, 22, 34][index]
-        case .eraser:
-            return [10, 22, 42][index]
-        default:
-            return [2.0, 3.8, 6.8][index]
-        }
-    }
-
-    private func currentToolWidth() -> CGFloat {
-        switch store.activeTool {
-        case .highlighter: return store.highlighterWidth
-        case .eraser: return store.eraserWidth
-        default: return store.penWidth
-        }
-    }
-
-    private func setCurrentToolWidth(_ value: CGFloat) {
-        switch store.activeTool {
-        case .highlighter: store.highlighterWidth = value
-        case .eraser:
-            store.useObjectEraser = false
-            store.eraserWidth = value
-        default: store.penWidth = value
-        }
-    }
-
-    private func strokeWidthButton(label: String, width: CGFloat, dotSize: CGFloat) -> some View {
-        let isSelected = abs(currentToolWidth() - width) < 1.0
-        return Button {
-            setCurrentToolWidth(width)
-        } label: {
-            ZStack {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(isSelected ? Color.indigo.opacity(0.18) : Color.clear)
-                    .frame(width: 28, height: 28)
-                Circle()
-                    .fill(Color.primary)
-                    .frame(width: dotSize, height: dotSize)
-            }
-        }
-        .buttonStyle(.plain)
-        .help(label)
-    }
-
     private func colorsAreClose(_ a: UIColor, _ b: UIColor) -> Bool {
         var r1: CGFloat = 0, g1: CGFloat = 0, b1: CGFloat = 0, a1: CGFloat = 0
         var r2: CGFloat = 0, g2: CGFloat = 0, b2: CGFloat = 0, a2: CGFloat = 0
@@ -477,4 +484,4 @@ struct DrawingToolbarView: View {
     }
 }
 
-// EOF: DrawingToolbarView.swift (TeachCanvas v1.2.0)
+// EOF: DrawingToolbarView.swift (TeachCanvas v1.3.0)
