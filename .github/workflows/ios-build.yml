@@ -1,0 +1,29 @@
+name: iOS Build Check
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    name: Compile TeachCanvas.swiftpm (iOS Simulator)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: xcodebuild -version
+
+      - name: Build TeachCanvas.swiftpm for iOS Simulator
+        working-directory: TeachCanvas.swiftpm
+        run: |
+          xcodebuild \
+            -scheme TeachCanvas \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
